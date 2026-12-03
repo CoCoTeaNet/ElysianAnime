@@ -23,25 +23,30 @@
 </template>
 
 <script setup lang="ts">
-import {computed, onMounted, ref} from "vue";
+import {onMounted, ref} from "vue";
 import {VideoPlay} from "@element-plus/icons-vue";
 import {continueList} from "@/api/anime/ani-user-opus-api";
-import {API_BASE} from "@/utils/axios-util";
+import {coverUrl} from "@/utils/cover-util";
 
 defineEmits<{ (e: 'play', item: any): void }>();
 
 const items = ref<any[]>([]);
 
 onMounted(async () => {
-  const res: any = await continueList();
-  if (res && res.code === 200) {
-    items.value = res.data || [];
+  try {
+    const res: any = await continueList();
+    if (res && res.code === 200) {
+      items.value = res.data || [];
+    }
+  } catch {
+    // 拉不到观看记录时整块隐藏，首页其余部分照常可用
+    items.value = [];
   }
 });
 
 // 小卡片按 160px 展示，480x640 足够 3 倍像素密度；主卡片横跨半屏，需要更大的源图
 // 文件名可能含空格/中文，必须编码，否则 url() 里的空格会让整条 background-image 失效
-const coverSrc = (item: any, w = 480, h = 640) => `${API_BASE}/anime/opus/cover?resName=${encodeURIComponent(item.coverUrl || '')}&w=${w}&h=${h}`;
+const coverSrc = (item: any, w = 480, h = 640) => coverUrl(item.coverUrl, w, h);
 
 const bgStyle = (item: any) => item.coverUrl
     ? {backgroundImage: `url("${coverSrc(item, 1080, 1440)}")`}

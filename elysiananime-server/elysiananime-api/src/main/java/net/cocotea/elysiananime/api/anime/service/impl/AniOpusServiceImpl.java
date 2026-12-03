@@ -43,10 +43,17 @@ import org.sagacity.sqltoy.solon.annotation.Db;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import java.awt.BasicStroke;
+import java.awt.Color;
+import java.awt.Graphics2D;
+import java.awt.RenderingHints;
+import java.awt.geom.Path2D;
+import java.awt.image.BufferedImage;
 import java.io.File;
 import java.io.IOException;
 import java.math.BigInteger;
 import java.util.*;
+import javax.imageio.ImageIO;
 
 /**
  * 作品
@@ -57,6 +64,13 @@ import java.util.*;
 @Component
 public class AniOpusServiceImpl implements AniOpusService {
     private static final Logger log = LoggerFactory.getLogger(AniOpusServiceImpl.class);
+
+    /**
+     * 封面缩略图最大边长：超过按默认尺寸处理，避免被超大 w/h 拖垮内存
+     */
+    private static final int MAX_COVER_SIZE = 2000;
+    private static final Color PLACEHOLDER_BG = new Color(0xF2, 0xF3, 0xF7);
+    private static final Color PLACEHOLDER_FG = new Color(0xC7, 0xCB, 0xD6);
 
     @Db
     private LightDao lightDao;
@@ -319,13 +333,22 @@ public class AniOpusServiceImpl implements AniOpusService {
 
     @Override
     public File getCover(String resName, Integer w, Integer h) throws BusinessException, IOException {
-        if (StrUtil.isBlank(resName)) {
-            throw new BusinessException("资源不存在");
+        int targetW = (w == null || w <= 0 || w > MAX_COVER_SIZE) ? 360 : w;
+        int targetH = (h == null || h <= 0 || h > MAX_COVER_SIZE) ? 480 : h;
+
+        // 封面缺失不是业务错误：直接给占位图，避免前端 <img> 收到 200 + JSON 显示破图
+        if (StrUtil.isBlank(resName) || resName.contains("..")) {
+            return placeholderCover(targetW, targetH);
         }
 
-        File cover = FileUtil.file(fileProp.getAnimationCoverSavePath() + resName);
-        if (!cover.exists()) {
-            throw new BusinessException("文件不存在");
+        File cover;
+        try {
+            cover = FileUtil.file(fileProp.getAnimationCoverSavePath(), resName);
+        } catch (Exception e) {
+            return placeholderCover(targetW, targetH);
+        }
+        if (!cover.exists() || cover.isDirectory()) {
+            return placeholderCover(targetW, targetH);
         }
 
         File outputDir = FileUtil.file(cover.getParent() + FileUtil.FILE_SEPARATOR + "scale_cache");
@@ -348,8 +371,80 @@ public class AniOpusServiceImpl implements AniOpusService {
             return scaleFile;
         }
 
-        ImgUtil.scale(cover, scaleFile, w, h, null);
+        try {
+            ImgUtil.scale(cover, scaleFile, w, h, null);
+        } catch (Exception e) {
+            // 源图损坏/格式不受支持时同样退回占位图，不要让首页整片封面都挂掉
+            log.warn("getCover >>>>> 缩略图生成失败，使用占位图：{}，原因：{}", cover.getName(), e.getMessage());
+            return placeholderCover(targetW, targetH);
+        }
         return scaleFile;
+    }
+
+    /**
+     * 生成（并缓存）缺失封面用的占位图：浅灰底 + 图片图标，尺寸跟随请求。
+     * 同一个尺寸只画一次，写到封面目录的 scale_cache 下；目录不可写时退回临时目录。
+     */
+    private File placeholderCover(int w, int h) throws IOException {
+        List<File> dirs = new ArrayList<>(2);
+        if (StrUtil.isNotBlank(fileProp.getAnimationCoverSavePath())) {
+            dirs.add(FileUtil.file(fileProp.getAnimationCoverSavePath(), "scale_cache"));
+        }
+        dirs.add(FileUtil.file(FileUtil.getTmpDir(), "ea-cover-placeholder"));
+
+        IOException lastError = null;
+        for (File dir : dirs) {
+            File file = FileUtil.file(dir, "placeholder_" + w + "x" + h + ".png");
+            if (file.exists()) {
+                return file;
+            }
+            try {
+                FileUtil.mkdir(dir);
+                BufferedImage image = drawPlaceholder(w, h);
+                if (ImageIO.write(image, "png", file)) {
+                    return file;
+                }
+                lastError = new IOException("封面占位图写入失败：" + file.getPath());
+            } catch (IOException e) {
+                lastError = e;
+            }
+        }
+        throw lastError == null ? new IOException("封面占位图生成失败") : lastError;
+    }
+
+    private BufferedImage drawPlaceholder(int w, int h) {
+        BufferedImage image = new BufferedImage(w, h, BufferedImage.TYPE_INT_RGB);
+        Graphics2D g = image.createGraphics();
+        try {
+            g.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
+            g.setColor(PLACEHOLDER_BG);
+            g.fillRect(0, 0, w, h);
+
+            float unit = Math.min(w, h) / 12f;
+            int frameW = Math.round(unit * 5);
+            int frameH = Math.round(unit * 4);
+            int frameX = (w - frameW) / 2;
+            int frameY = (h - frameH) / 2 - Math.round(unit * 0.3f);
+
+            g.setColor(PLACEHOLDER_FG);
+            g.setStroke(new BasicStroke(Math.max(2f, unit / 5f), BasicStroke.CAP_ROUND, BasicStroke.JOIN_ROUND));
+            g.drawRoundRect(frameX, frameY, frameW, frameH, Math.round(unit), Math.round(unit));
+
+            // 两个山尖，和前端内联 SVG 占位图保持同一套视觉
+            Path2D mountain = new Path2D.Float();
+            mountain.moveTo(frameX + frameW * 0.12f, frameY + frameH * 0.82f);
+            mountain.lineTo(frameX + frameW * 0.36f, frameY + frameH * 0.44f);
+            mountain.lineTo(frameX + frameW * 0.56f, frameY + frameH * 0.72f);
+            mountain.lineTo(frameX + frameW * 0.70f, frameY + frameH * 0.54f);
+            mountain.lineTo(frameX + frameW * 0.90f, frameY + frameH * 0.82f);
+            g.draw(mountain);
+
+            int sun = Math.round(unit * 0.6f);
+            g.fillOval(frameX + Math.round(frameW * 0.16f), frameY + Math.round(frameH * 0.14f), sun, sun);
+        } finally {
+            g.dispose();
+        }
+        return image;
     }
 
     @Override

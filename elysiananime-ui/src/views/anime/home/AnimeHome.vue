@@ -2,7 +2,8 @@
   <div class="ea-home">
     <header class="ea-home__header">
       <h1 class="ea-home__greeting">{{ greeting }}，{{ nickname }}</h1>
-      <AnimeFilterBar :keyword="keyword" @search="onSearch" @open-filter="filterVisible = true"
+      <AnimeFilterBar :keyword="keyword" :active-count="activeFilterCount"
+                      @search="onSearch" @open-filter="filterVisible = true"
                       @quick-subscribe="quickSubscribeVisible = true"
                       @add="addDialogVisible = true"/>
     </header>
@@ -28,6 +29,11 @@
         </div>
       </div>
 
+      <div v-if="!loading && records.length && filters.hasResource === 1" class="ea-home__tip">
+        <span>只看有资源：暂无资源的番剧（刚添加或还没扫描到资源）已隐藏</span>
+        <el-button link type="primary" @click="onShowAllResources">显示全部</el-button>
+      </div>
+
       <div v-loading="loading" class="ea-home__grid-wrap">
         <div v-if="records.length" class="ea-home__grid">
           <AnimeCard
@@ -42,7 +48,12 @@
           />
         </div>
         <div v-else-if="!loading" class="ea-home__empty">
-          <p>{{ emptyText }}</p>
+          <p class="ea-home__empty-title">{{ emptyTitle }}</p>
+          <p v-if="emptyHint" class="ea-home__empty-hint">{{ emptyHint }}</p>
+          <div v-if="filters.hasResource === 1 || hasActiveFilter" class="ea-home__empty-actions">
+            <el-button v-if="filters.hasResource === 1" @click="onShowAllResources">显示全部番剧</el-button>
+            <el-button v-if="hasActiveFilter" text @click="onClearFilters">清除筛选条件</el-button>
+          </div>
         </div>
       </div>
 
@@ -58,7 +69,7 @@
       </div>
     </section>
 
-    <FilterDrawer v-model="filterVisible" :filters="filters" @apply="onFilterApply"/>
+    <FilterDrawer v-model="filterVisible" :filters="filters" :status-locked="statusLocked" @apply="onFilterApply"/>
     <AddOpusDialog v-model="addDialogVisible" @success="loadList"/>
     <QuickSubscribeDialog v-model="quickSubscribeVisible" @success="loadList"/>
     <FeedDialog v-model="feedVisible" :opus="feedTarget"/>
@@ -113,7 +124,30 @@ const pageNo = ref(1);
 const pageSize = 40;
 const loading = ref(false);
 
-const emptyText = computed(() => activeTab.value === 'all' ? '媒体库里还没有番剧，先添加一部吧' : '还没有追番，去添加或搜索一部吧');
+const emptyTitle = computed(() => {
+  if (keyword.value || activeFilterCount.value > 0) return '没有符合条件的番剧';
+  if (activeTab.value !== 'all') return '这个页签下还没有番剧';
+  return '媒体库里还没有番剧，先添加一部吧';
+});
+
+const emptyHint = computed(() => filters.hasResource === 1
+    ? '「只看有资源」已开启，刚添加或还没扫描到资源的番剧不会显示'
+    : '');
+
+// 页签自带进度限定时，抽屉里的进度勾选不生效
+const statusLocked = computed(() => {
+  const tab = tabs.find(t => t.key === activeTab.value);
+  return !!tab && tab.status.length > 0;
+});
+
+const activeFilterCount = computed(() => {
+  const statusCount = statusLocked.value ? 0 : filters.status.length;
+  const resourceCount = filters.hasResource === 1 ? 0 : 1;
+  return statusCount + filters.months.length + filters.years.length + resourceCount;
+});
+
+const hasActiveFilter = computed(() => !!keyword.value || activeFilterCount.value > 0);
+
 const nickname = computed(() => store.state.userInfo.nickname || '番剧迷');
 const greeting = computed(() => {
   const h = new Date().getHours();
@@ -159,7 +193,11 @@ const applyQuery = () => {
   router.push({query});
 };
 
+// 请求序号：快速切页签时后发的请求可能先返回，旧结果必须丢弃
+let reqSeq = 0;
+
 const loadList = () => {
+  const seq = ++reqSeq;
   loading.value = true;
   const tab = tabs.find(t => t.key === activeTab.value);
   const status = tab?.status.length ? tab.status : filters.status;
@@ -177,10 +215,23 @@ const loadList = () => {
   if (filters.hasResource === 1) {
     param.hasResource = 1;
   }
-  reqCommonFeedback(listByUser(param), (data: any) => {
+  const req = listByUser(param);
+  reqCommonFeedback(req, (data: any) => {
+    if (seq !== reqSeq) {
+      return;
+    }
     records.value = data.records || [];
     total.value = data.total || 0;
-    loading.value = false;
+  });
+  // reqCommonFeedback 只处理成功分支，失败时 loading 会一直转圈，这里兜住
+  req.catch(() => {
+    if (seq === reqSeq) {
+      ElMessage.error('番剧列表加载失败，请稍后重试');
+    }
+  }).finally(() => {
+    if (seq === reqSeq) {
+      loading.value = false;
+    }
   });
 };
 
@@ -191,13 +242,31 @@ const onSearch = (kw: string) => {
 };
 
 const onTabChange = (key: string) => {
+  if (key === activeTab.value) return;
   activeTab.value = key;
+  // 页签已限定进度时清掉抽屉里的进度勾选，否则切回「全部番剧」会莫名其妙被筛掉
+  if (tabs.find(t => t.key === key)?.status.length) {
+    filters.status = [];
+  }
   pageNo.value = 1;
   applyQuery();
 };
 
 const onFilterApply = (applied: HomeFilters) => {
   Object.assign(filters, applied);
+  pageNo.value = 1;
+  applyQuery();
+};
+
+const onShowAllResources = () => {
+  filters.hasResource = -1;
+  pageNo.value = 1;
+  applyQuery();
+};
+
+const onClearFilters = () => {
+  keyword.value = '';
+  Object.assign(filters, {status: [], months: [], years: [], hasResource: 1});
   pageNo.value = 1;
   applyQuery();
 };
@@ -241,6 +310,12 @@ const onFollow = (opus: any) => {
 const onUnfollow = (opus: any) => {
   reqCommonFeedback(userOpusApi.unfollow({opusId: opus.id}), () => {
     ElMessage.success('已取消追番');
+    // 取消的是当前页最后一条时回退一页，否则列表会停在一个空白页上
+    if (records.value.length === 1 && pageNo.value > 1) {
+      pageNo.value -= 1;
+      applyQuery();
+      return;
+    }
     loadList();
   });
 };
@@ -353,10 +428,43 @@ const onFeed = (opus: any) => {
   gap: var(--ea-space-4);
 }
 
+.ea-home__tip {
+  display: flex;
+  align-items: center;
+  gap: var(--ea-space-2);
+  margin-bottom: var(--ea-space-3);
+  padding: var(--ea-space-2) var(--ea-space-3);
+  border-radius: var(--ea-radius-sm);
+  background: var(--ea-surface);
+  border: 1px solid var(--ea-border);
+  font-size: 12px;
+  color: var(--ea-text-2);
+}
+
 .ea-home__empty {
   padding: var(--ea-space-6) 0;
   text-align: center;
   color: var(--ea-text-3);
+}
+
+.ea-home__empty-title {
+  margin: 0;
+  font-size: 14px;
+  color: var(--ea-text-2);
+}
+
+.ea-home__empty-hint {
+  margin: var(--ea-space-2) 0 0;
+  font-size: 12px;
+  color: var(--ea-text-3);
+}
+
+.ea-home__empty-actions {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--ea-space-2);
+  margin-top: var(--ea-space-3);
 }
 
 .ea-home__pager {

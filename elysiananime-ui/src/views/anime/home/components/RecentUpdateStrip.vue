@@ -6,7 +6,8 @@
     </div>
     <div class="ea-ru__row">
       <div v-for="item in visibleItems" :key="String(item.id)" class="ea-ru__item" @click="$emit('open', item)">
-        <img class="ea-ru__cover" :src="coverSrc(item)" :alt="item.opusName" loading="lazy" decoding="async"/>
+        <img class="ea-ru__cover" :src="failed[item.id] ? COVER_FALLBACK : coverSrc(item)" :alt="item.opusName"
+             loading="lazy" decoding="async" @error="failed[item.id] = true"/>
         <div class="ea-ru__text">
           <p class="ea-ru__name">{{ item.opusName }} {{ displayName(item) }}</p>
           <p class="ea-ru__time">{{ relativeTime(item.createTime) }}</p>
@@ -17,25 +18,32 @@
 </template>
 
 <script setup lang="ts">
-import {computed, onMounted, ref} from "vue";
+import {computed, onMounted, reactive, ref} from "vue";
 import {latest} from "@/api/anime/ani-update-api";
-import {API_BASE} from "@/utils/axios-util";
+import {COVER_FALLBACK, coverUrl} from "@/utils/cover-util";
 
 defineEmits<{ (e: 'open', item: any): void; (e: 'more'): void }>();
 
 const items = ref<any[]>([]);
+// 单条封面加载失败只影响它自己，不影响整条列表
+const failed = reactive<Record<string, boolean>>({});
 
 // 侧栏空间有限，只展示最近 4 条，完整动态在「查看全部」里
 const visibleItems = computed(() => items.value.slice(0, 4));
 
 onMounted(async () => {
-  const res: any = await latest(12);
-  if (res && res.code === 200) {
-    items.value = res.data || [];
+  try {
+    const res: any = await latest(12);
+    if (res && res.code === 200) {
+      items.value = res.data || [];
+    }
+  } catch {
+    // 最近更新是增强信息，取不到就整块隐藏，不打断首页
+    items.value = [];
   }
 });
 
-const coverSrc = (item: any) => `${API_BASE}/anime/opus/cover?resName=${item.coverUrl || ''}&w=240&h=320`;
+const coverSrc = (item: any) => coverUrl(item.coverUrl, 240, 320);
 
 const displayName = (item: any) => {
   const name = item.displayName || item.episodeKey || '';

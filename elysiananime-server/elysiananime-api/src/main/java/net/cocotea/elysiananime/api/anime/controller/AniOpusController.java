@@ -161,9 +161,13 @@ public class AniOpusController {
         return ApiResult.ok(aniOpusService.getOpusMedia(opusId));
     }
 
+    /**
+     * 获取封面；resName 为空或文件已丢失时返回统一占位图（HTTP 200 + image/png），
+     * 不再抛业务异常，否则前端会拿到 200 + JSON 显示成破图。
+     */
     @Get
     @Mapping("/cover")
-    public DownloadedFile getCover(@Param("resName") String resName,
+    public DownloadedFile getCover(@Param(value = "resName", required = false) String resName,
                                    @Param(required = false) Integer w,
                                    @Param(required = false) Integer h) throws BusinessException, IOException {
         File cover = aniOpusService.getCover(resName, w, h);

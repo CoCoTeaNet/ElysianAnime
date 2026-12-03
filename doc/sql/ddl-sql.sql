@@ -29,7 +29,8 @@ CREATE TABLE `ani_opus` (
                             `is_deleted` tinyint NOT NULL DEFAULT '0' COMMENT '是否删除',
                             PRIMARY KEY (`id`),
                             KEY `ani_opus_idx_1` (`name_cn`,`name_original`),
-                            KEY `ani_opus_idx_2` (`launch_start`,`delivery_week`)
+                            KEY `ani_opus_idx_2` (`launch_start`,`delivery_week`),
+                            KEY `ani_opus_idx_3` (`is_deleted`,`has_resource`,`create_time`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb3 COLLATE=utf8mb3_unicode_ci ROW_FORMAT=DYNAMIC COMMENT='作品主表';
 
 

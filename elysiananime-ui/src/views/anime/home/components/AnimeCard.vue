@@ -1,7 +1,8 @@
 <template>
   <div class="ea-card" :class="{'is-empty-resource': !opus.hasResource}" @click="$emit('open', opus)">
     <div class="ea-card__cover">
-      <img :src="coverSrc" :alt="opus.nameCn" loading="lazy" decoding="async"/>
+      <img :src="coverFailed ? COVER_FALLBACK : coverSrc" :alt="opus.nameCn" loading="lazy" decoding="async"
+           @error="coverFailed = true"/>
       <div v-if="hasProgress" class="ea-card__progress" :style="{width: `${progressPercent * 100}%`}"></div>
       <span v-if="opus.hasUpdate === 1" class="ea-card__badge is-new">NEW</span>
       <span v-else-if="isFinished" class="ea-card__badge is-done">✓</span>
@@ -36,9 +37,9 @@
 </template>
 
 <script setup lang="ts">
-import {computed} from "vue";
+import {computed, ref} from "vue";
 import {MoreFilled, VideoPlay} from "@element-plus/icons-vue";
-import {API_BASE} from "@/utils/axios-util";
+import {COVER_FALLBACK, coverUrl} from "@/utils/cover-util";
 
 const props = defineProps<{ opus: any }>();
 const emit = defineEmits<{
@@ -51,7 +52,8 @@ const emit = defineEmits<{
 
 const isMobile = !!navigator.userAgent.match(/AppleWebKit.*Mobile.*/);
 
-const coverSrc = computed(() => `${API_BASE}/anime/opus/cover?resName=${props.opus.coverUrl || ''}&w=360&h=480`);
+const coverFailed = ref(false);
+const coverSrc = computed(() => coverUrl(props.opus.coverUrl, 360, 480));
 
 const totalEpisodes = computed(() => Number(props.opus.totalEpisodes) || 0);
 
@@ -93,6 +95,12 @@ const metaLine = computed(() => {
     }
   } else if (props.opus.launchStart) {
     parts.push(String(props.opus.launchStart).slice(0, 7).replace('-', '/'));
+  }
+  // 有更新时补上最新一集的名字（后端 episodesNewest，如「第05话」），
+  // 否则 NEW 角标只说明「有新集」，看不出更到第几集
+  const newest = props.opus.episodesNewest;
+  if (Number(props.opus.hasUpdate) === 1 && newest && newest !== '-') {
+    parts.push(`更新至 ${newest}`);
   }
   if (props.opus.deliveryWeek) {
     parts.push(`每周${props.opus.deliveryWeek}`);

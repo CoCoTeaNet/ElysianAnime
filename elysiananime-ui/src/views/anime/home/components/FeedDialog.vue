@@ -67,6 +67,9 @@ const loadUsers = () => {
   userLoading.value = true;
   listActiveUsers().then((res: any) => {
     users.value = res.data || [];
+  }).catch(() => {
+    users.value = [];
+    ElMessage.error('用户列表加载失败');
   }).finally(() => {
     userLoading.value = false;
   });
@@ -80,6 +83,8 @@ const onSearchInput = (kw: string) => {
   userLoading.value = true;
   searchUsers(kw).then((res: any) => {
     users.value = res.data || [];
+  }).catch(() => {
+    users.value = [];
   }).finally(() => {
     userLoading.value = false;
   });
@@ -97,7 +102,12 @@ const onConfirm = async () => {
       ElMessage.success(data.message);
       emit('success');
       emit('update:modelValue', false);
+    } else {
+      // 之前只在成功时提示，失败时弹窗静默不动，用户不知道投喂没成功
+      ElMessage.error(data.message || '投喂失败');
     }
+  } catch {
+    ElMessage.error('投喂失败，请稍后重试');
   } finally {
     loading.value = false;
   }
