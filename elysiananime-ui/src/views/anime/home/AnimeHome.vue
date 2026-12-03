@@ -104,7 +104,8 @@ const quickSubscribeVisible = ref(false);
 const feedVisible = ref(false);
 const feedTarget = ref<any>(null);
 
-const filters = reactive<HomeFilters>({status: [], months: [], years: [], hasResource: -1});
+// 默认只看有资源的番剧
+const filters = reactive<HomeFilters>({status: [], months: [], years: [], hasResource: 1});
 
 const records = ref<any[]>([]);
 const total = ref(0);
@@ -139,7 +140,8 @@ const syncFromQuery = () => {
   filters.status = q.status ? String(q.status).split(',') : [];
   filters.months = q.months ? String(q.months).split(',') : [];
   filters.years = q.years ? String(q.years).split(',') : [];
-  filters.hasResource = q.hasResource ? Number(q.hasResource) : -1;
+  // 默认只看有资源；关闭时显式写 hasResource=0，避免回退到默认值
+  filters.hasResource = String(q.hasResource) === '0' ? -1 : 1;
   pageNo.value = Number(q.pageNo) || 1;
 };
 
@@ -151,7 +153,8 @@ const applyQuery = () => {
   if (filters.status.length && !tab?.status.length) query.status = filters.status.join(',');
   if (filters.months.length) query.months = filters.months.join(',');
   if (filters.years.length) query.years = filters.years.join(',');
-  if (filters.hasResource === 1) query.hasResource = '1';
+  // 开关默认开启，仅在关闭时写 0 以便刷新后仍然关闭
+  if (filters.hasResource !== 1) query.hasResource = '0';
   if (pageNo.value > 1) query.pageNo = String(pageNo.value);
   router.push({query});
 };

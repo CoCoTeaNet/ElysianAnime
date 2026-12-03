@@ -52,7 +52,7 @@ for (let i = 0, c = new Date().getFullYear(); i < c - 2010; i++) {
 }
 years.push('2010往前');
 
-const form = reactive<HomeFilters>({status: [], months: [], years: [], hasResource: -1});
+const form = reactive<HomeFilters>({status: [], months: [], years: [], hasResource: 1});
 
 watch(() => props.modelValue, (open) => {
   if (open) {
@@ -64,7 +64,8 @@ const onReset = () => {
   form.status = [];
   form.months = [];
   form.years = [];
-  form.hasResource = -1;
+  // 重置回默认状态：只看有资源默认开启
+  form.hasResource = 1;
   emit('apply', {...form});
 };
 
