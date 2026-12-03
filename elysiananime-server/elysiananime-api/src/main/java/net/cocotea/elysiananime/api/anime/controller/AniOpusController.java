@@ -18,7 +18,6 @@ import net.cocotea.elysiananime.api.anime.model.vo.AniVideoVO;
 import net.cocotea.elysiananime.api.anime.service.AniOpusService;
 import net.cocotea.elysiananime.api.anime.service.AniSpiderService;
 import net.cocotea.elysiananime.common.annotation.LogPersistence;
-import net.cocotea.elysiananime.common.enums.ReadStatusEnum;
 import net.cocotea.elysiananime.common.model.ApiPage;
 import net.cocotea.elysiananime.common.model.ApiResult;
 import net.cocotea.elysiananime.common.model.BusinessException;
@@ -32,7 +31,6 @@ import java.io.File;
 import java.io.FileNotFoundException;
 import java.io.IOException;
 import java.math.BigInteger;
-import java.util.ArrayList;
 import java.util.List;
 
 /**
@@ -145,20 +143,8 @@ public class AniOpusController {
      */
     @Mapping("/listByUser")
     public ApiResult<ApiPage<AniOpusHomeVO>> listByUser(@Body AniOpusHomeDTO homeDTO) throws BusinessException {
-        List<String> list = new ArrayList<>();
-        List<String> statusList = homeDTO.getStatus();
-        if (statusList != null) {
-            for (String status : statusList) {
-                if (status.equals(ReadStatusEnum.NOT_READ.getAliseName())) {
-                    list.add(String.valueOf(ReadStatusEnum.NOT_READ.getCode()));
-                } else if (status.equals(ReadStatusEnum.IS_READ.getAliseName())) {
-                    list.add(String.valueOf(ReadStatusEnum.IS_READ.getCode()));
-                } else if (status.equals(ReadStatusEnum.READING.getAliseName())) {
-                    list.add(String.valueOf(ReadStatusEnum.READING.getCode()));
-                }
-            }
-        }
-        homeDTO.setStatus(list);
+        // 状态的码值/中文归一化统一在 service 里做：controller 再把结果置空会丢掉数字码值，
+        // 导致页签传 "1"/"2" 时筛选条件被跳过、返回全部番剧
         ApiPage<AniOpusHomeVO> r = aniOpusService.listByUser(homeDTO);
         return ApiResult.ok(r);
     }

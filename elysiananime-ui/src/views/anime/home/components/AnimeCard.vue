@@ -84,10 +84,13 @@ const metaLine = computed(() => {
       parts.push(String(props.opus.launchStart).slice(0, 7).replace('-', '/'));
     }
   } else if (totalEpisodes.value > 0 && Number(props.opus.mediaCount) > 0) {
-    // 已看完以状态为准，集数进度可能不全（手动标记），只显示总集数，避免「已看完 + 已看 5/12」自相矛盾
-    parts.push(isFinished.value
-        ? `共 ${totalEpisodes.value} 集`
-        : `已看 ${Math.min(Number(props.opus.completedCount) || 0, totalEpisodes.value)}/${totalEpisodes.value}`);
+    // 集数进度只在「在看」时展示；已看完显示总集数（手动标记时进度可能不全），
+    // 未看即使有残留进度行也不能写「已看 x/N」，否则和状态文案自相矛盾
+    if (readStatusCode.value === 2) {
+      parts.push(`已看 ${Math.min(Number(props.opus.completedCount) || 0, totalEpisodes.value)}/${totalEpisodes.value}`);
+    } else {
+      parts.push(`共 ${totalEpisodes.value} 集`);
+    }
   } else if (props.opus.launchStart) {
     parts.push(String(props.opus.launchStart).slice(0, 7).replace('-', '/'));
   }
