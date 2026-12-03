@@ -3,9 +3,9 @@
     <el-form label-position="top">
       <el-form-item label="追番进度">
         <el-checkbox-group v-model="form.status">
-          <el-checkbox label="未看">未看</el-checkbox>
-          <el-checkbox label="已看">已看完</el-checkbox>
-          <el-checkbox label="正在观看">在看</el-checkbox>
+          <el-checkbox label="0">未看</el-checkbox>
+          <el-checkbox label="1">已看完</el-checkbox>
+          <el-checkbox label="2">在看</el-checkbox>
         </el-checkbox-group>
       </el-form-item>
       <el-form-item label="季度">

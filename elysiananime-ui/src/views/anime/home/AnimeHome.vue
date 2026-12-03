@@ -90,9 +90,10 @@ const store = useStore();
 const tabs = [
   {key: 'all', label: '全部番剧', status: [] as string[], isFollow: undefined},
   {key: 'follow', label: '我的追番', status: [] as string[], isFollow: 1},
-  {key: 'reading', label: '在看', status: ['正在观看'], isFollow: 1},
-  {key: 'unread', label: '未看', status: ['未看'], isFollow: 1},
-  {key: 'finished', label: '已看完', status: ['已看'], isFollow: 1},
+  // 后端 read_status 是 TINYINT（0 未看 / 1 已看 / 2 在看），必须传码值，传中文会被 MySQL 隐式转成 0
+  {key: 'reading', label: '在看', status: ['2'], isFollow: 1},
+  {key: 'unread', label: '未看', status: ['0'], isFollow: 1},
+  {key: 'finished', label: '已看完', status: ['1'], isFollow: 1},
 ];
 
 const activeTab = ref('all');

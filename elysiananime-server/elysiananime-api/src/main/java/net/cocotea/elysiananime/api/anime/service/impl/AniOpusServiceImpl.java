@@ -107,6 +107,8 @@ public class AniOpusServiceImpl implements AniOpusService {
         // 作品主表查询
         Map<String, Object> mapDTO = BeanUtil.beanToMap(homeDTO);
         mapDTO.put("loginId", loginId);
+        // 追番进度统一成 read_status 码值，兼容旧链接里的中文（未看/已看/正在观看）
+        mapDTO.put("status", normalizeReadStatus(homeDTO.getStatus()));
         // 库里没有 is_follow 列，「追番」= ani_user_opus 有对应行
         Integer isFollow = homeDTO.getIsFollow();
         mapDTO.put("followFlag", Integer.valueOf(1).equals(isFollow) ? 1 : 0);
@@ -119,12 +121,16 @@ public class AniOpusServiceImpl implements AniOpusService {
     }
 
     /**
-     * NEW 按「是否追上最新一集」判定；✓ 按主表话数判定，话数未知时退回正片媒体数
+     * 「已看完」只看观看状态：read_status = 1 才算看完。
+     * <p>
+     * 不用 caughtUp / completedCount 反推：那样「在看」的连载番一旦追平当时的最后一集就会被算成已看完，
+     * 而且手动标记「已看完」时进度行并不完整，反而打不出 ✓。
+     *
+     * @see <a href="doc/plan/playback-media-rework.md">playback-media-rework.md</a>
      */
     private void fillUpdateState(AniOpusHomeVO row) {
         int mediaCount = row.getMediaCount() == null ? 0 : row.getMediaCount();
         int mainMediaCount = row.getMainMediaCount() == null ? 0 : row.getMainMediaCount();
-        int completedCount = row.getCompletedCount() == null ? 0 : row.getCompletedCount();
         int episodeTotal = NumberUtil.parseInt(row.getEpisodes(), 0);
         int totalCount = episodeTotal > 0 ? episodeTotal : (mainMediaCount > 0 ? mainMediaCount : mediaCount);
         row.setTotalEpisodes(totalCount);
@@ -136,11 +142,38 @@ public class AniOpusServiceImpl implements AniOpusService {
         boolean started = StrUtil.isNotBlank(lastKey);
         row.setHasUpdate(!caughtUp && started ? 1 : 0);
         int readStatus = row.getReadStatus() == null ? 0 : row.getReadStatus();
-        boolean completed = readStatus != 0 && totalCount > 0 && completedCount >= totalCount;
-        row.setIsCompleted(completed ? 1 : 0);
+        row.setIsCompleted(ReadStatusEnum.IS_READ.getCode().equals(readStatus) ? 1 : 0);
         if (StrUtil.isBlank(row.getEpisodesNewest())) {
             row.setEpisodesNewest(StrPool.DASHED);
         }
+    }
+
+    /**
+     * 把请求里的追番进度归一成 read_status 码值：
+     * 数字原样保留，中文按 {@link ReadStatusEnum} 的 desc / aliseName 转换，无法识别的丢弃。
+     */
+    private List<String> normalizeReadStatus(List<String> status) {
+        if (status == null || status.isEmpty()) {
+            return null;
+        }
+        List<String> result = new ArrayList<>(status.size());
+        for (String item : status) {
+            if (StrUtil.isBlank(item)) {
+                continue;
+            }
+            String value = item.trim();
+            if (NumberUtil.isNumber(value)) {
+                result.add(value);
+                continue;
+            }
+            for (ReadStatusEnum e : ReadStatusEnum.values()) {
+                if (e.getDesc().equals(value) || e.getAliseName().equals(value)) {
+                    result.add(String.valueOf(e.getCode()));
+                    break;
+                }
+            }
+        }
+        return result.isEmpty() ? null : result;
     }
 
     @Override

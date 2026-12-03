@@ -106,7 +106,8 @@ public class AniOpusHomeVO implements Serializable {
      */
     private Integer hasUpdate;
     /**
-     * 作品级是否看完，卡片 ✓ 用
+     * 作品级是否看完：等价于 readStatus = 1（已看），卡片 ✓ 用。
+     * 不由播放进度反推，「在看」不算看完。
      */
     private Integer isCompleted;
 

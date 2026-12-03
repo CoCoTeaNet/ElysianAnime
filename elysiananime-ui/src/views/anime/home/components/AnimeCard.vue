@@ -4,7 +4,7 @@
       <img :src="coverSrc" :alt="opus.nameCn" loading="lazy" decoding="async"/>
       <div v-if="hasProgress" class="ea-card__progress" :style="{width: `${progressPercent * 100}%`}"></div>
       <span v-if="opus.hasUpdate === 1" class="ea-card__badge is-new">NEW</span>
-      <span v-else-if="opus.isCompleted === 1" class="ea-card__badge is-done">✓</span>
+      <span v-else-if="isFinished" class="ea-card__badge is-done">✓</span>
       <span v-else-if="!opus.hasResource" class="ea-card__badge is-waiting">等待资源</span>
       <span v-if="!isMobile" class="ea-card__hover-play" @click.stop="$emit('play', opus)">
         <el-icon :size="36" color="#fff">
@@ -55,14 +55,21 @@ const coverSrc = computed(() => `${API_BASE}/anime/opus/cover?resName=${props.op
 
 const totalEpisodes = computed(() => Number(props.opus.totalEpisodes) || 0);
 
+/**
+ * 观看状态是「已看完」的唯一依据：0 未看 / 1 已看 / 2 在看。
+ * 不用 isCompleted / completedCount 反推，否则「在看」会被算成「已看完」。
+ */
+const readStatusCode = computed(() => Number(props.opus.readStatus) || 0);
+const isFinished = computed(() => Number(props.opus.isFollow) !== 0 && readStatusCode.value === 1);
+
 const hasProgress = computed(() => {
-  if (props.opus.isCompleted === 1) return totalEpisodes.value > 0;
+  if (isFinished.value) return totalEpisodes.value > 0;
   return Number(props.opus.positionMs) > 0 && Number(props.opus.durationMs) > 0;
 });
 
 const progressPercent = computed(() => {
-  if (props.opus.isCompleted === 1) {
-    return totalEpisodes.value > 0 ? Math.min(Number(props.opus.completedCount) / totalEpisodes.value, 1) : 0;
+  if (isFinished.value) {
+    return totalEpisodes.value > 0 ? 1 : 0;
   }
   const duration = Number(props.opus.durationMs);
   return duration > 0 ? Math.min(Number(props.opus.positionMs) / duration, 1) : 0;
@@ -77,7 +84,10 @@ const metaLine = computed(() => {
       parts.push(String(props.opus.launchStart).slice(0, 7).replace('-', '/'));
     }
   } else if (totalEpisodes.value > 0 && Number(props.opus.mediaCount) > 0) {
-    parts.push(`已看 ${Math.min(Number(props.opus.completedCount) || 0, totalEpisodes.value)}/${totalEpisodes.value}`);
+    // 已看完以状态为准，集数进度可能不全（手动标记），只显示总集数，避免「已看完 + 已看 5/12」自相矛盾
+    parts.push(isFinished.value
+        ? `共 ${totalEpisodes.value} 集`
+        : `已看 ${Math.min(Number(props.opus.completedCount) || 0, totalEpisodes.value)}/${totalEpisodes.value}`);
   } else if (props.opus.launchStart) {
     parts.push(String(props.opus.launchStart).slice(0, 7).replace('-', '/'));
   }
@@ -89,9 +99,8 @@ const metaLine = computed(() => {
 
 const statusKey = computed(() => {
   if (Number(props.opus.isFollow) === 0) return 'none';
-  const readStatus = Number(props.opus.readStatus);
-  if (readStatus === 1 || props.opus.isCompleted === 1) return 'done';
-  if (readStatus === 2 || Number(props.opus.positionMs) > 0) return 'reading';
+  if (readStatusCode.value === 1) return 'done';
+  if (readStatusCode.value === 2) return 'reading';
   return 'unread';
 });
 
