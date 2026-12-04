@@ -18,6 +18,13 @@ class MediaStreamerTest {
     }
 
     @Test
+    void solonOutputStreamClosedIsClientAbort() {
+        // 本地 smarthttp 通道实测形态：双层 RuntimeException
+        RuntimeException e = new RuntimeException(new RuntimeException("OutputStream has closed"));
+        assertTrue(MediaStreamer.isClientAbort(e));
+    }
+
+    @Test
     void brokenPipeIsClientAbort() {
         assertTrue(MediaStreamer.isClientAbort(new IOException("Broken pipe")));
         assertTrue(MediaStreamer.isClientAbort(new IOException("Connection reset by peer")));

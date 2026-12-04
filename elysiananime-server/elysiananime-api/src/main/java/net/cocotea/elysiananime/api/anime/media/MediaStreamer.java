@@ -213,7 +213,10 @@ public class MediaStreamer {
             String message = current.getMessage();
             if (message != null) {
                 String lower = message.toLowerCase();
+                // Solon 不同版本/不同通道的措辞不一样：writeBuffer has closed / OutputStream has closed
                 if (lower.contains("writebuffer has closed")
+                        || lower.contains("outputstream has closed")
+                        || lower.contains("output stream has closed")
                         || lower.contains("broken pipe")
                         || lower.contains("connection reset")
                         || lower.contains("connection was aborted")
