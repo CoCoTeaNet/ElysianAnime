@@ -112,6 +112,14 @@ public class MediaStreamer {
             }
             try (InputStream input = new java.io.ByteArrayInputStream(bytes)) {
                 ctx.output(input);
+            } catch (Exception e) {
+                if (isClientAbort(e)) {
+                    log.debug("字幕请求被客户端中断 path={} reason={}", path.getFileName(), e.getMessage());
+                } else if (e instanceof IOException io) {
+                    throw io;
+                } else {
+                    throw new IOException(e);
+                }
             }
         } finally {
             markHandled(ctx);
@@ -173,11 +181,52 @@ public class MediaStreamer {
             file.seek(start);
             ctx.output(input);
         } catch (Exception e) {
+            if (isClientAbort(e)) {
+                // 播放器 seek / 切集 / 关页面都会中断下载，底层写缓冲已关闭，属于正常现象
+                log.debug("客户端提前断开 path={} reason={}", path.getFileName(), e.getMessage());
+                return;
+            }
             log.error("媒体流输出失败 path={}", path, e);
             if (!ctx.isHeadersSent()) {
                 ctx.status(500);
             }
         }
+    }
+
+    /**
+     * 判断异常是否来自「客户端主动断开连接」。
+     * <p>
+     * 视频点播几乎每次拖动进度条都会中断上一个 Range 请求，Solon 会把已关闭写缓冲的
+     * {@code IOException: writeBuffer has closed} 包成 RuntimeException 抛出。
+     * 这类情况不是服务端故障，不应该打成 ERROR 污染日志。
+     */
+    static boolean isClientAbort(Throwable e) {
+        Throwable current = e;
+        int guard = 0;
+        while (current != null && guard++ < 8) {
+            String className = current.getClass().getName();
+            if (className.contains("ClientAbortException")
+                    || className.contains("ClosedChannelException")
+                    || className.contains("ClosedByInterruptException")) {
+                return true;
+            }
+            String message = current.getMessage();
+            if (message != null) {
+                String lower = message.toLowerCase();
+                if (lower.contains("writebuffer has closed")
+                        || lower.contains("broken pipe")
+                        || lower.contains("connection reset")
+                        || lower.contains("connection was aborted")
+                        || lower.contains("socket closed")
+                        || lower.contains("stream closed")
+                        || lower.contains("an established connection was aborted")) {
+                    return true;
+                }
+            }
+            Throwable cause = current.getCause();
+            current = cause == current ? null : cause;
+        }
+        return false;
     }
 
     /**
