@@ -213,6 +213,8 @@ public class AniMediaController {
             mediaStreamer.writeError(ctx, 409, "兼容版本正在准备");
             return;
         }
+        // 播放不会改文件时间，这里显式记一次，容量淘汰时按最近使用优先保留
+        mediaTranscodeService.markAccessed(cached);
         mediaStreamer.streamCache(cached, ctx);
     }
 

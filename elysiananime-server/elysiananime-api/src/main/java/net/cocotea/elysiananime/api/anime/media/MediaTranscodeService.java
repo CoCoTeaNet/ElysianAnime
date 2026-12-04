@@ -9,6 +9,7 @@ import net.cocotea.elysiananime.common.model.BusinessException;
 import net.cocotea.elysiananime.properties.FfmpegProp;
 import org.noear.solon.annotation.Component;
 import org.noear.solon.annotation.Destroy;
+import org.noear.solon.annotation.Init;
 import org.noear.solon.annotation.Inject;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -24,6 +25,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.nio.file.StandardCopyOption;
+import java.nio.file.attribute.FileTime;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
@@ -67,6 +69,17 @@ public class MediaTranscodeService {
 
     private static final int STDERR_KEEP_BYTES = 4096;
 
+    /**
+     * 残留 {@code .part} 的保留时长：超过这个时间的临时文件肯定是上次异常中断（容器重启 / 进程被 kill）留下的，
+     * 这类文件既不会被容量统计命中（只扫 mp4），也不会被自动删除，必须显式清理
+     */
+    private static final long STALE_PART_MILLIS = TimeUnit.HOURS.toMillis(1);
+
+    /**
+     * 近期生成的文件不参与淘汰：用户刚打开、正在看的那一集不能被删掉
+     */
+    private static final long RECENT_PROTECT_MILLIS = TimeUnit.MINUTES.toMillis(30);
+
     private final Map<BigInteger, Job> jobs = new ConcurrentHashMap<>();
 
     private final ExecutorService workers = Executors.newFixedThreadPool(MAX_CONCURRENCY, runnable -> {
@@ -84,10 +97,34 @@ public class MediaTranscodeService {
     @Inject
     private FfmpegProp ffmpegProp;
 
+    @Init
+    public void init() {
+        // 启动先扫一遍：上次异常退出留下的 .part 不进容量统计，只能在这里清
+        cleanupStaleParts();
+    }
+
     @Destroy
     public void destroy() {
         workers.shutdownNow();
         jobs.values().forEach(Job::kill);
+    }
+
+    /**
+     * 记录一次访问时间。播放只读文件不会改 mtime，容量淘汰按 mtime 排序时
+     * 常看的旧缓存会被误判成「最久未用」，这里显式 touch 一下，让淘汰顺序接近 LRU。
+     *
+     * @param cached 已就绪的缓存文件
+     */
+    public void markAccessed(Path cached) {
+        if (cached == null) {
+            return;
+        }
+        try {
+            Files.setLastModifiedTime(cached, FileTime.fromMillis(System.currentTimeMillis()));
+        } catch (IOException e) {
+            // touch 失败只影响淘汰顺序，不影响播放
+            log.debug("更新兼容缓存访问时间失败 {}: {}", cached.getFileName(), e.getMessage());
+        }
     }
 
     /**
@@ -173,6 +210,8 @@ public class MediaTranscodeService {
         boolean moved = false;
         try {
             Files.createDirectories(target.getParent());
+            // 每次转码前顺带清一次残留临时文件：长时间运行的进程不会重启，只靠 @Init 清不干净
+            cleanupStaleParts();
             Files.deleteIfExists(temp);
             Path source = mediaStreamer.resolveMediaPath(media.getFilePath());
             if (source == null) {
@@ -206,6 +245,13 @@ public class MediaTranscodeService {
                 throw new IOException("ffmpeg 退出码 " + exit + lastLog(stderr));
             }
             job.status.setProgress(100);
+            long produced = Files.size(temp);
+            long maxBytes = maxBytes();
+            // 单集就比上限大时不能落盘：落盘后会被淘汰逻辑当场删掉，前端拿到 READY 再播就是 409
+            if (produced > maxBytes) {
+                throw new IOException("单集转码后 " + humanSize(produced) + " 超过缓存上限 "
+                        + ffmpegProp.getTranscodeMaxGb() + "GB，请调大 elysiananime.ffmpeg.transcode-max-gb");
+            }
             Files.move(temp, target, StandardCopyOption.REPLACE_EXISTING);
             moved = true;
             job.status.setState(TranscodeStatus.READY)
@@ -214,7 +260,7 @@ public class MediaTranscodeService {
                     .setMessage("兼容版本已就绪");
             log.info("兼容链路完成 mediaId={} size={} copyVideo={}", media.getId(), Files.size(target), copyVideo);
             cleanupOldVersions(media.getId(), target);
-            cleanupByCapacity();
+            cleanupByCapacity(target);
         } catch (Exception e) {
             log.warn("兼容链路失败 mediaId={}: {}", media.getId(), e.getMessage());
             job.status.setState(TranscodeStatus.FAILED)
@@ -489,18 +535,73 @@ public class MediaTranscodeService {
     }
 
     /**
-     * 缓存总量超过上限时，按修改时间从旧到新淘汰
+     * 清理异常中断留下的 {@code .part}。
+     * <p>
+     * 这类文件既不在容量统计里（只扫 mp4），也不会被淘汰逻辑删除，是缓存目录唯一会无限累积的东西。
+     * 只删 1 小时前的：正在写的临时文件 mtime 是新的，不会被误删。
      */
-    private void cleanupByCapacity() {
-        long max = Math.max(1, ffmpegProp.getTranscodeMaxGb()) * 1024L * 1024L * 1024L;
+    void cleanupStaleParts() {
+        cleanupStaleParts(transcodeHome(), System.currentTimeMillis(), STALE_PART_MILLIS);
+    }
+
+    /**
+     * 包级可见供单测直接指定目录与时间窗
+     */
+    void cleanupStaleParts(Path home, long now, long staleMillis) {
+        if (home == null || !Files.isDirectory(home)) {
+            return;
+        }
+        try (DirectoryStream<Path> stream = Files.newDirectoryStream(home, "*.part")) {
+            for (Path path : stream) {
+                try {
+                    long age = now - Files.getLastModifiedTime(path).toMillis();
+                    if (age > staleMillis) {
+                        Files.deleteIfExists(path);
+                        log.info("清理残留临时文件 {} age={}m", path.getFileName(), age / 60000);
+                    }
+                } catch (IOException e) {
+                    log.debug("清理临时文件失败 {}: {}", path.getFileName(), e.getMessage());
+                }
+            }
+        } catch (IOException e) {
+            log.warn("扫描残留临时文件失败: {}", e.getMessage());
+        }
+    }
+
+    /**
+     * 缓存总量上限（字节）
+     */
+    private long maxBytes() {
+        return Math.max(1, ffmpegProp.getTranscodeMaxGb()) * 1024L * 1024L * 1024L;
+    }
+
+    /**
+     * 缓存总量超过上限时淘汰。
+     *
+     * @param keep 本次刚产出的文件，任何情况下都不删
+     */
+    private void cleanupByCapacity(Path keep) {
+        cleanupByCapacity(keep, maxBytes());
+    }
+
+    /**
+     * 包级可见供单测直接传小上限，避免造 GB 级文件
+     */
+    void cleanupByCapacity(Path keep, long maxBytes) {
         Path home = transcodeHome();
         if (!Files.isDirectory(home)) {
             return;
         }
         List<Path> files = new ArrayList<>();
         long total = 0;
-        try (DirectoryStream<Path> stream = Files.newDirectoryStream(home, "*.mp4")) {
+        try (DirectoryStream<Path> stream = Files.newDirectoryStream(home)) {
             for (Path path : stream) {
+                String name = path.getFileName().toString();
+                // 正在写的 .part 也计入占用，否则峰值会跑到上限之上；
+                // 但它不参与淘汰——删除正在写的文件会让 ffmpeg 直接报错
+                if (!name.endsWith(".mp4") && !name.endsWith(".mp4.part")) {
+                    continue;
+                }
                 files.add(path);
                 total += Files.size(path);
             }
@@ -508,24 +609,43 @@ public class MediaTranscodeService {
             log.warn("统计兼容缓存失败: {}", e.getMessage());
             return;
         }
-        if (total <= max) {
+        if (total <= maxBytes) {
             return;
         }
         files.sort(Comparator.comparingLong(MediaTranscodeService::lastModified));
+        long now = System.currentTimeMillis();
         for (Path path : files) {
-            if (total <= max) {
+            if (total <= maxBytes) {
                 break;
+            }
+            String name = path.getFileName().toString();
+            if (name.endsWith(".part")) {
+                continue;
+            }
+            // 刚产出的、以及近期访问过的（markAccessed 会刷新 mtime）都保留
+            if (path.equals(keep) || now - lastModified(path) < RECENT_PROTECT_MILLIS) {
+                continue;
             }
             try {
                 long size = Files.size(path);
                 Files.deleteIfExists(path);
                 total -= size;
-                log.info("兼容缓存超限，淘汰 {}", path.getFileName());
+                log.info("兼容缓存超限，淘汰 {}", name);
             } catch (IOException e) {
                 // Windows 上正在播放的文件删不掉，跳过即可
-                log.debug("淘汰失败 {}: {}", path.getFileName(), e.getMessage());
+                log.debug("淘汰失败 {}: {}", name, e.getMessage());
             }
         }
+        if (total > maxBytes) {
+            log.debug("兼容缓存仍超上限 {}MB，等下次转码继续淘汰", (total - maxBytes) / 1024 / 1024);
+        }
+    }
+
+    private static String humanSize(long bytes) {
+        if (bytes >= 1024L * 1024L * 1024L) {
+            return String.format(java.util.Locale.ROOT, "%.1fGB", bytes / 1024d / 1024d / 1024d);
+        }
+        return String.format(java.util.Locale.ROOT, "%.0fMB", bytes / 1024d / 1024d);
     }
 
     private static long lastModified(Path path) {
