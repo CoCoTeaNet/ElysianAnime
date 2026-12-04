@@ -135,17 +135,12 @@ public class AniPlaybackService {
         upsertProgress(userId, dto.getOpusId(), episodeKey, positionMs,
                 durationMs >= 1000L ? durationMs : null, watchedDelta, isCompleted, sessionId, seq, now);
 
-        // 同组内取下一集：正片组与额外内容组各走各的顺序
-        AniMedia next = null;
-        if (finished) {
-            next = findNextInGroup(dto.getOpusId(), media);
-        }
-        boolean groupIsMain = media.getEpisodeNo() != null;
-        boolean workHasMain = groupIsMain || existsMainEpisode(dto.getOpusId());
+        // 同组内取下一集：正片组与额外内容组各走各的顺序（自动连播用）
+        AniMedia next = finished ? findNextInGroup(dto.getOpusId(), media) : null;
+        // 播放只负责把「未看」推进到「在看」；作品级「已看完」只认手动标记
         boolean watchedEnough = watchedMs >= autoReadingTimeMs();
         int currentStatus = currentReadStatus(userOpus);
-        int newStatus = PlaybackStateMachine.resolveReadStatus(currentStatus, watchedEnough, finished,
-                next != null, groupIsMain, workHasMain);
+        int newStatus = PlaybackStateMachine.resolveReadStatus(currentStatus, watchedEnough);
         applyReadStatus(userOpus.getId(), currentStatus, newStatus);
 
         // 最近观看的集数与旧列一起更新：位置大于零或事件为 ended 才算「在看这一集」
@@ -312,26 +307,18 @@ public class AniPlaybackService {
         return lightDao.findOne("ani_media_findNextExtra", params, AniMedia.class);
     }
 
-    private boolean existsMainEpisode(BigInteger opusId) {
-        Map<String, Object> params = new HashMap<>(1);
-        params.put("opusId", opusId);
-        return lightDao.findOne("ani_media_existsMain", params, AniMedia.class) != null;
-    }
-
     /**
-     * 状态更新走条件 SQL，避免并发下状态回退
+     * 上报路径只做 0 → 2 的条件更新：已看完的作品继续播放不会被改回「在看」。
+     * <p>
+     * 作品级「已看完」只由 {@link #applyManualStatus} 写入。
      */
     private void applyReadStatus(BigInteger userOpusId, int currentStatus, int newStatus) {
-        if (newStatus == currentStatus) {
+        if (currentStatus != PlaybackStateMachine.READ_STATUS_NOT_READ
+                || newStatus != PlaybackStateMachine.READ_STATUS_READING) {
             return;
         }
-        if (newStatus == PlaybackStateMachine.READ_STATUS_READING) {
-            lightDao.executeSql("update ani_user_opus set read_status = ? where id = ? and read_status = 0",
-                    newStatus, userOpusId);
-        } else if (newStatus == PlaybackStateMachine.READ_STATUS_IS_READ) {
-            lightDao.executeSql("update ani_user_opus set read_status = ? where id = ? and read_status <> 1",
-                    newStatus, userOpusId);
-        }
+        lightDao.executeSql("update ani_user_opus set read_status = ? where id = ? and read_status = 0",
+                PlaybackStateMachine.READ_STATUS_READING, userOpusId);
     }
 
     /**

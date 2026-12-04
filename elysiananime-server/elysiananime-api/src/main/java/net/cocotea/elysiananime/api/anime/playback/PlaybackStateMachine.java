@@ -105,29 +105,22 @@ public final class PlaybackStateMachine {
     }
 
     /**
-     * 推导作品观看状态。
+     * 推导作品观看状态：播放上报最多把「未看」推进到「在看」。
+     * <p>
+     * 「已看完」是用户的主观结论，<b>只允许手动标记</b>（详情页「标记已看完」）。
+     * 这里刻意不看 {@code finished} / 是否末集——否则补番时点开最新一集看完、
+     * 或只有一集资源时看一遍，整部作品就会被自动改成已看完，
+     * 与「手动标记才算真的看完」的口径冲突。
      *
-     * @param current        当前观看状态
-     * @param watchedEnough  累计观看是否达到自动「在看」阈值
-     * @param finished       本集是否看完
-     * @param hasNextInGroup 同组内是否还有下一集
-     * @param groupIsMain    本集是否属于正片组
-     * @param workHasMain    整部作品是否存在正片
+     * @param current       当前观看状态
+     * @param watchedEnough 累计观看是否达到自动「在看」阈值
      */
-    public static int resolveReadStatus(int current, boolean watchedEnough, boolean finished,
-                                        boolean hasNextInGroup, boolean groupIsMain, boolean workHasMain) {
-        int status = current;
-        // 累计观看够了但还没开始标记的，置「在看」
-        if (watchedEnough && status == READ_STATUS_NOT_READ) {
-            status = READ_STATUS_READING;
+    public static int resolveReadStatus(int current, boolean watchedEnough) {
+        // 累计观看够了但还没开始标记的，置「在看」；已看/在看都不回退
+        if (watchedEnough && current == READ_STATUS_NOT_READ) {
+            return READ_STATUS_READING;
         }
-        // 本集看完且同组内没有后继：正片组直接置「已看」；
-        // 额外内容组只有整部作品没有正片时才置「已看」，
-        // 否则 last_episode_key 停在一个永远追不上的 SP 上，作品会反复回到「继续观看」
-        if (finished && !hasNextInGroup && (groupIsMain || !workHasMain)) {
-            status = READ_STATUS_IS_READ;
-        }
-        return status;
+        return current;
     }
 
     /**

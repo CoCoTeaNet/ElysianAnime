@@ -48,58 +48,35 @@ public class PlaybackStateMachineTest {
 
     @Test
     public void resolveReadStatusToReading() {
-        int status = PlaybackStateMachine.resolveReadStatus(
-                PlaybackStateMachine.READ_STATUS_NOT_READ, true, false, true, true, true);
+        // 累计观看够了但还没标记过 → 在看
+        int status = PlaybackStateMachine.resolveReadStatus(PlaybackStateMachine.READ_STATUS_NOT_READ, true);
         Assertions.assertEquals(PlaybackStateMachine.READ_STATUS_READING, status);
     }
 
     @Test
     public void resolveReadStatusKeepsUnwatched() {
         // 累计观看不足仍是未看
-        int status = PlaybackStateMachine.resolveReadStatus(
-                PlaybackStateMachine.READ_STATUS_NOT_READ, false, false, true, true, true);
+        int status = PlaybackStateMachine.resolveReadStatus(PlaybackStateMachine.READ_STATUS_NOT_READ, false);
         Assertions.assertEquals(PlaybackStateMachine.READ_STATUS_NOT_READ, status);
     }
 
     @Test
-    public void resolveReadStatusLastMainEpisode() {
-        // 正片组最后一集看完 → 已看
-        int status = PlaybackStateMachine.resolveReadStatus(
-                PlaybackStateMachine.READ_STATUS_READING, true, true, false, true, true);
-        Assertions.assertEquals(PlaybackStateMachine.READ_STATUS_IS_READ, status);
-    }
-
-    @Test
-    public void resolveReadStatusWithNextEpisode() {
-        // 同组内还有下一集 → 不置已看
-        int status = PlaybackStateMachine.resolveReadStatus(
-                PlaybackStateMachine.READ_STATUS_READING, true, true, true, true, true);
-        Assertions.assertEquals(PlaybackStateMachine.READ_STATUS_READING, status);
-    }
-
-    @Test
-    public void resolveReadStatusExtraGroupKeepsReading() {
-        // 额外内容组（SP）看完，但整部作品有正片 → 不能置已看，
-        // 否则 last_episode_key 停在 SP 上永远追不上最新正片集
-        int status = PlaybackStateMachine.resolveReadStatus(
-                PlaybackStateMachine.READ_STATUS_READING, true, true, false, false, true);
-        Assertions.assertEquals(PlaybackStateMachine.READ_STATUS_READING, status);
-    }
-
-    @Test
-    public void resolveReadStatusExtraGroupWithoutMain() {
-        // 整部作品没有正片（只有 SP / 剧场版）→ 看完置已看
-        int status = PlaybackStateMachine.resolveReadStatus(
-                PlaybackStateMachine.READ_STATUS_READING, true, true, false, false, false);
-        Assertions.assertEquals(PlaybackStateMachine.READ_STATUS_IS_READ, status);
+    public void resolveReadStatusNeverAutoFinish() {
+        // 播放上报永不产生「已看完」：末集看完、单集番看一遍、拖到 95% 都只停在「在看」，
+        // 「已看完」只能由手动标记（applyManualStatus）写入
+        Assertions.assertEquals(PlaybackStateMachine.READ_STATUS_READING,
+                PlaybackStateMachine.resolveReadStatus(PlaybackStateMachine.READ_STATUS_NOT_READ, true));
+        Assertions.assertEquals(PlaybackStateMachine.READ_STATUS_READING,
+                PlaybackStateMachine.resolveReadStatus(PlaybackStateMachine.READ_STATUS_READING, true));
     }
 
     @Test
     public void resolveReadStatusNeverRegress() {
-        // 已看完不会被普通上报改回在看
-        int status = PlaybackStateMachine.resolveReadStatus(
-                PlaybackStateMachine.READ_STATUS_IS_READ, true, false, true, true, true);
-        Assertions.assertEquals(PlaybackStateMachine.READ_STATUS_IS_READ, status);
+        // 已手动标记「已看完」的作品，继续播放不会被改回「在看」
+        Assertions.assertEquals(PlaybackStateMachine.READ_STATUS_IS_READ,
+                PlaybackStateMachine.resolveReadStatus(PlaybackStateMachine.READ_STATUS_IS_READ, true));
+        Assertions.assertEquals(PlaybackStateMachine.READ_STATUS_IS_READ,
+                PlaybackStateMachine.resolveReadStatus(PlaybackStateMachine.READ_STATUS_IS_READ, false));
     }
 
     @Test

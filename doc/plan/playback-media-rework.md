@@ -425,7 +425,7 @@ POST /anime/userOpus/progress
 | 乱序丢弃 | `session_id` 与已存值不同 → 无条件接受并把 `seq` 重置为新值；`session_id` 相同才比较 `seq`，小于已存值则丢弃 |
 | 累计观看 | `watchedDeltaMs` 服务端夹到 0–15s，累加进 `watched_ms` |
 | 总时长 | `durationMs` 仅在 ≥ 1000 时接受，写 `GREATEST(COALESCE(duration_ms, 0), :durationMs)`；不覆盖为 0 或更小的异常值。别省略 `COALESCE`：`GREATEST(NULL, 12345)` 在 MySQL 里返回 NULL，列默认又是 NULL，首条写入必然写丢 |
-| 状态机 | `watched_ms ≥ auto-reading-time × 1000`（配置单位是秒）且 `read_status = 0` → 变 2（在看）；`ended` 时按 §5.1 在**同组内**取下一集，有下一集则只返回 `nextEpisodeKey`；组内没有后继时：正片组 → 置 `read_status = 1`（已看）；额外内容组 → 只有整部作品没有正片（此时 `media_latest_key` 就取自额外内容）才置 1。理由：`last_episode_key` 若停在一个永远不等于 `media_latest_key` 的 SP 上，作品会被反复塞回「继续观看」。**`position/duration ≥ 0.95` 与 `ended` 同等对待**（拖到片尾再直接关页面时浏览器不一定派发 `ended`）：该集标 `is_completed = 1`，并沿用上面同一套「末集」判定置 `read_status = 1`；漏掉这一步会出现「卡片打 ✓、作品还挂在继续观看」 |
+| 状态机 | `watched_ms ≥ auto-reading-time × 1000`（配置单位是秒）且 `read_status = 0` → 变 2（在看）。**播放上报永不写 `read_status = 1`**：作品级「已看完」是用户的主观结论，只允许手动标记（见下一行）。不要按「末集看完」自动置 1——补番时点开最新一集、单集番看一遍、拖到 95% 都会把整部作品误标成已看完。`position/duration ≥ 0.95` 与 `ended` 同等对待：仅把该集标 `is_completed = 1`（供单集 ✓ 与「已看 x/N」使用），不参与作品级状态。`ended` 时仍按 §5.1 在**同组内**取下一集并返回 `nextEpisodeKey`，只用于自动连播 |
 | 续看口径 | 「继续观看」排除的是 `read_status = 1` **且** `caughtUp`（§6）的作品。这样新集入库后 `media_latest_key` 变化、`caughtUp` 不再成立，已看完的作品自动回到继续观看，不需要把状态机做成可回退；也不会因为"看完后又看了 SP"把 `last_episode_key` 改写成 `SP1` 就误判 |
 | 手动改状态 | 直接写 `ani_user_opus.read_status`，并清零**该作品所有集**的 `watched_ms`；改为「已看完」时**必须同时把 `last_episode_key` 写为当前 `ani_opus.media_latest_key`、`last_media_id` 写为该 key 下 `is_deleted = 0 AND is_primary = 1` 的行（没有就置 NULL）**，否则 `caughtUp`（§6）不成立，作品会立刻弹回「继续观看」。改为「未看/在看」只清 `watched_ms`，不动 `last_episode_key`。用户继续播放时按新累计重新判定 |
 | 手动改状态的入口 | 现有 `POST /anime/userOpus/update`（`AniUserOpusUpdateDTO.readStatus`）就是这条路径，P2 起必须走上面的规则，不能只改 `read_status` 一列 |
@@ -450,7 +450,7 @@ POST /anime/userOpus/progress
 - **站内调用点必须同批修改**（仍在 `router.push({name:'AnimeVideo'})`，不改会运行时 No match）：`AdminHeader.vue`（通知跳转，随通知删除一并处理）、`AnimeShare.vue:92`、`AnimeFeedList.vue:128`、`AnimeHome.vue:289`、`AnimeVideo.vue:399`
 - **keep-alive 要能按路由控制**：`AdminLayout` 现在是无条件 `<keep-alive>`（没有 `:include`），改成 `<keep-alive :include="keepAliveNames">`，`keepAliveNames` 由路由 `meta.keepAlive` 生成；同时每个路由组件显式 `defineOptions({ name })`（异步组件 + 生产构建下组件名不能只靠文件名推断）。详情页与播放层不进缓存
 - 详情页与播放层上线后删除 `views/home/AnimeVideo.vue` 及其全局样式引用，不做双份并存
-- **自动下一集**：`ended` 且存在下一集时弹 3 秒倒计时条（可取消、可立即播放），倒计时结束才 `player.src` 切源并 `router.replace` 更新 `ep`；最后一集提示「已看完本番」
+- **自动下一集**：`ended` 且存在下一集时弹 3 秒倒计时条（可取消、可立即播放），倒计时结束才 `player.src` 切源并 `router.replace` 更新 `ep`；最后一集提示「本集已看完」（不等于作品已看完）
 
 视觉、交互与组件拆分见子计划 [playback-ui-redesign.md](./playback-ui-redesign.md)。
 
@@ -741,7 +741,7 @@ GET /anime/update/page?pageNo&pageSize&opusId&start&end
 
 ### P6 回归与发布（0.5 天）
 
-- [x] 第 8 节验收清单逐条执行（8.1/8.2 主要由 P1–P5 各阶段的单元测试与浏览器走查覆盖：状态机 12 例、扫描解析 21 例、P4 弹窗全流程、P5 首页/我的追番/仪表盘；P6 复测安全关键项——未登录流接口 401、报文塞他人 userId 被忽略、pause 落位、播完置已看——均通过）
+- [x] 第 8 节验收清单逐条执行（8.1/8.2 主要由 P1–P5 各阶段的单元测试与浏览器走查覆盖：状态机 12 例、扫描解析 21 例、P4 弹窗全流程、P5 首页/我的追番/仪表盘；P6 复测安全关键项——未登录流接口 401、报文塞他人 userId 被忽略、pause 落位、播完只到「在看」不自动置已看——均通过）
 - [x] 升级文档（含 `sys_notify` 删除不可回滚、去重不可逆、旧列停写说明）：`doc/sql/upgrade-3.1.0.md`
 - [x] 后端测试接入 CI（当前测试从未执行）：`.github/workflows/backend-test.yml`，JDK 21 + Maven test；依赖 MySQL/Redis 的集成测试在无环境时自动跳过（`SolonTestSupport` assumeTrue）
 
@@ -760,7 +760,7 @@ GET /anime/update/page?pageNo&pageSize&opusId&start&end
 | 3 | 并发双击追番 | 只产生 1 条关联 |
 | 4 | 老数据 `total_time = NULL` | 回填后 `durationMs` 出参为 `0`（未知），首页不出现 NaN 与百分比 |
 | 5 | `resource_url` | 代码中无引用 |
-| 6 | 播完最后一集 | 状态自动变「已看」 |
+| 6 | 播完最后一集 | 状态停在「在看」，**不**自动变「已看」；手动标记后才变 |
 | 7 | 直接拖到 10 分钟 | 仍为「未看」（累计观看不足） |
 | 8 | 两端同时上报同一集 | `read_status` 不回退（条件更新），位置按 `(session_id, seq)` 取较新的一条；同一集只有一行，位置本身就是后写覆盖，不做多端合并 |
 | 9 | 手动改「未看」后静置 | 不自动变回「在看」 |
@@ -828,7 +828,7 @@ GET /anime/update/page?pageNo&pageSize&opusId&start&end
 | 移动端 | 全屏播放、横屏自动全屏 |
 | 离开详情页 | 弹窗自动关闭 |
 | 播完非最后一集 | 3s 倒计时，可「立即播放」也可取消；取消后停在当前集 |
-| 播完最后一集 | 不弹下一集，提示「已看完本番」 |
+| 播完最后一集 | 不弹下一集，提示「本集已看完」（作品状态不自动改变） |
 | 有 SP 时播完第 12 集（正片最后一集） | 不把 SP1 当成「下一集」自动播放；作品变「已看」，SP 仍需手点 |
 | 播完最后一个 SP（作品有正片） | 不自动跳到正片第一集，也不改变作品的「已看」状态 |
 | 作品只有剧场版 / SP（没有正片） | 播完最后一个同样置「已看」，不留在「继续观看」 |
@@ -1037,3 +1037,4 @@ lambda 没有 upsert / `ON DUPLICATE KEY UPDATE`，进度表的写入（§5.2）
 | 2026-10-30 | 第七轮可执行性验证（对代码与依赖实测）：`mvn -DskipTests package` 通过（JDK 21），解析版本 `sa-token-core 1.44.0`、`sqltoy 5.6.46`、MySQL 8.0.45。修正 4 处与实测不符的结论：①**迁移钩子拿不到 `DataSource`**——`javap` 核对 `SolonApp` 实际顺序是 `startDo = initAwait → init(consumer) → cfg.revise → run`，而 `run` 里依次是插件 init、插件 start（端口开始监听）、beanScan（`DbConfig.db1` 此时才创建），回调早于端口监听但也早于 bean 创建，`getBean(DataSource.class)` 必失败，改为用 `DriverManager` 按 `myapp.db1.*` 开一条连接（§4.6）；②**「系统里没有 cookie」不成立**——sa-token 1.44.0 的 `StpLogic.setTokenValue` 在 `isReadCookie`（默认 true）下会写 `Set-Cookie`，只是 `SaCookieConfig.path` 默认 null，浏览器把作用域算成 `/api/system`，`<video>` 仍带不上；修法改为配置 `sa-token.cookie.path/http-only/same-site`，不再手写 `addCookie`（§5.6、P1、§9）；③`listByUser` 现有排序是 `str_to_date(ao.launch_start, '%Y年%m月%d日') desc, auo.create_time desc`，不是 `launch_start desc`；④`ani_user_opus` 没有 `is_follow` 列，`isFollow = 1` 必须实现为 `auo.id is not null`（§5.5、§6、P4 验收） |
 | 2026-10-30 | P1 落地与实测：`MediaScanner`/`MediaScanExecutor`/`EpisodeParser`/`MediaPathUtils`/`MediaStreamer` 五个新类 + `AniMediaController`（扫描/状态/流）；旧 `OpusJobs.autoDiscoverResource` 与 `AniOpusService.autoDiscoverResource` 下线；`listByUser`/`getOpusMedia` 改读 `ani_media` 索引（新增 `ani_media.sql.xml` 两个 `<sql id>`）；三 profile 补 `sa-token.cookie`；前端抽 `API_BASE`、请求头改 `Authorization`。实测修正三处：①`file_mtime` 截断到秒（否则每轮扫描重写全部行）；②`relative_path` 改用真实路径计算（归一化在 Windows 下会转小写，展示字段不该丢大小写）；③JDBC URL 加 `rewriteBatchedStatements=true`（sqltoy `saveAll` 逐条发 SQL，1 万次往返把冷扫拖到 14.5s）。1 万文件冷扫 7.2s / 热扫 3.7s，连续三轮零变更；流接口 200/206/416/HEAD/401 全部实测通过 |
 | 2026-12-03 | 口径修正：「已看完」只认观看状态 `read_status = 1`（手动标记或播完最后一集自动置位），不再用 `caughtUp` / `completedCount >= mediaCount` 反推——实测「在看」的连载番追平当时最后一集后被算成已看完。卡片文案/角标/进度条改由 `readStatus` 单一来源，`isCompleted` 退化为它的镜像字段；`readStatus = 0` 时即使有播放位置也显示「未看」。同时修掉首页页签与筛选抽屉传中文状态（`已看`/`正在观看`/`未看`）被 MySQL 隐式转成 `0` 的问题，改传码值并保留后端中文兼容映射 |
+| 2026-12-04 | 口径再次收紧：「已看完」只允许**手动标记**。`PlaybackStateMachine.resolveReadStatus` 不再因「末集看完 / 拖到 95% / ended」把 `read_status` 置 1，播放上报最多把「未看」推进到「在看」（`applyReadStatus` 只做 0→2 条件更新）；`is_completed`（单集）仍按 `ended` / `position/duration ≥ 0.95` 判定，只用于单集 ✓ 与「已看 x/N」。原逻辑会让补番点开最新一集、单集资源看一遍、拖到片尾就整部变「已看完」。播放器末集提示改为「本集已看完」，验收 #6 同步 |

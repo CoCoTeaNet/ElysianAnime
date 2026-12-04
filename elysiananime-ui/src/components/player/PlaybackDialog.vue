@@ -260,7 +260,8 @@ const onEnded = async () => {
   const result = await reporter.report('ended', getState());
   const nextMediaId = result?.nextMediaId && result.nextMediaId !== '0' ? result.nextMediaId : '';
   if (!nextMediaId) {
-    ElMessage({message: '已看完本番', type: 'success'});
+    // 播放结束不等于整部作品「已看完」——作品级状态只由手动标记决定
+    ElMessage({message: '本集已看完', type: 'success'});
     return;
   }
   countdown.value = 3;
