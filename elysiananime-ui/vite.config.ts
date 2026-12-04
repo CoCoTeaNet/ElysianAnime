@@ -30,7 +30,8 @@ const buildInfo = {
       || pkg.version
       || 'dev',
   commit: (git('git rev-parse --short HEAD') || 'unknown')
-      + (git('git status --porcelain') ? '+dirty' : ''),
+      // -uno：只看已跟踪文件的改动，release/*.tar、本地缓存这类未跟踪文件不该算脏
+      + (git('git status --porcelain -uno') ? '+dirty' : ''),
   time: `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())} ${pad(now.getHours())}:${pad(now.getMinutes())}`,
 };
 
