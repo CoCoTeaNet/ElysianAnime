@@ -9,7 +9,7 @@
     </header>
 
     <div class="ea-home__top">
-      <ContinueWatching class="ea-home__continue" @play="onContinuePlay"/>
+      <ContinueWatching ref="continueWatchingRef" class="ea-home__continue" @play="onContinuePlay"/>
       <RecentUpdateStrip class="ea-home__updates" @open="onOpenOpus" @more="router.push({name: 'Dashboard'})"/>
     </div>
 
@@ -44,6 +44,7 @@
               @play="onPlayOpus"
               @follow="onFollow"
               @unfollow="onUnfollow"
+              @mark-finished="onMarkFinished"
               @feed="onFeed"
           />
         </div>
@@ -114,6 +115,7 @@ const addDialogVisible = ref(false);
 const quickSubscribeVisible = ref(false);
 const feedVisible = ref(false);
 const feedTarget = ref<any>(null);
+const continueWatchingRef = ref<any>(null);
 
 // 默认只看有资源的番剧
 const filters = reactive<HomeFilters>({status: [], months: [], years: [], hasResource: 1});
@@ -318,6 +320,32 @@ const onUnfollow = (opus: any) => {
     }
     loadList();
   });
+};
+
+/**
+ * 卡片快捷标记已看完：走和详情页同一个接口，后端会清零累计观看时长并同步最近一集，
+ * 所以标记后不会又冒到「继续观看」里。
+ */
+const onMarkFinished = (opus: any) => {
+  const req = userOpusApi.update({opusId: opus.id, readStatus: 1});
+  reqCommonFeedback(req, () => {
+    ElMessage.success('已标记为看完');
+    // 已看完且追平最新一集的作品会从「继续观看」里排除，这里主动刷新一次
+    continueWatchingRef.value?.reload();
+    // 当前列表带观看状态筛选时，这条已不满足条件，必须重新拉取；
+    // 其余页签只改本地这一条，避免整页 loading 闪烁和翻页位置丢失
+    const tab = tabs.find(t => t.key === activeTab.value);
+    if ((tab?.status.length ?? 0) > 0 || filters.status.length > 0) {
+      loadList();
+      return;
+    }
+    const target = records.value.find((item: any) => String(item.id) === String(opus.id));
+    if (target) {
+      target.readStatus = 1;
+      target.isCompleted = 1;
+    }
+  });
+  req.catch(() => ElMessage.error('标记失败，请稍后重试'));
 };
 
 const onFeed = (opus: any) => {

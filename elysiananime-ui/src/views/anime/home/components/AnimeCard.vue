@@ -21,6 +21,7 @@
         <template #dropdown>
           <el-dropdown-menu>
             <el-dropdown-item command="play">播放</el-dropdown-item>
+            <el-dropdown-item v-if="canMarkFinished" command="mark-finished">标记已看完</el-dropdown-item>
             <el-dropdown-item v-if="opus.isFollow === 1" command="unfollow">取消追番</el-dropdown-item>
             <el-dropdown-item v-else command="follow">追番</el-dropdown-item>
             <el-dropdown-item command="feed" divided>投喂</el-dropdown-item>
@@ -47,6 +48,7 @@ const emit = defineEmits<{
   (e: 'play', opus: any): void;
   (e: 'follow', opus: any): void;
   (e: 'unfollow', opus: any): void;
+  (e: 'mark-finished', opus: any): void;
   (e: 'feed', opus: any): void;
 }>();
 
@@ -117,8 +119,15 @@ const statusKey = computed(() => {
 
 const statusText = computed(() => ({done: '已看完', reading: '在看', unread: '未看', none: '未追番'}[statusKey.value]));
 
+/**
+ * 只有已追番才有 ani_user_opus 记录，更新接口按 opusId 取不到记录会直接报「无权操作」；
+ * 已看完的不再显示，避免菜单里出现无效项。
+ */
+const canMarkFinished = computed(() => Number(props.opus.isFollow) === 1 && readStatusCode.value !== 1);
+
 const onCommand = (cmd: string) => {
   if (cmd === 'play') emit('play', props.opus);
+  else if (cmd === 'mark-finished') emit('mark-finished', props.opus);
   else if (cmd === 'follow') emit('follow', props.opus);
   else if (cmd === 'unfollow') emit('unfollow', props.opus);
   else if (cmd === 'feed') emit('feed', props.opus);

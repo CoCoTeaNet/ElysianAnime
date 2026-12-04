@@ -32,7 +32,7 @@ defineEmits<{ (e: 'play', item: any): void }>();
 
 const items = ref<any[]>([]);
 
-onMounted(async () => {
+const loadContinue = async () => {
   try {
     const res: any = await continueList();
     if (res && res.code === 200) {
@@ -42,7 +42,12 @@ onMounted(async () => {
     // 拉不到观看记录时整块隐藏，首页其余部分照常可用
     items.value = [];
   }
-});
+};
+
+onMounted(loadContinue);
+
+// 首页卡片直接标记已看完后要立刻把这一条从「继续观看」摘掉，否则只能刷新才消失
+defineExpose({reload: loadContinue});
 
 // 小卡片按 160px 展示，480x640 足够 3 倍像素密度；主卡片横跨半屏，需要更大的源图
 // 文件名可能含空格/中文，必须编码，否则 url() 里的空格会让整条 background-image 失效

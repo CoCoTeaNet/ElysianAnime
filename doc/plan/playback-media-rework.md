@@ -428,7 +428,7 @@ POST /anime/userOpus/progress
 | 状态机 | `watched_ms ≥ auto-reading-time × 1000`（配置单位是秒）且 `read_status = 0` → 变 2（在看）。**播放上报永不写 `read_status = 1`**：作品级「已看完」是用户的主观结论，只允许手动标记（见下一行）。不要按「末集看完」自动置 1——补番时点开最新一集、单集番看一遍、拖到 95% 都会把整部作品误标成已看完。`position/duration ≥ 0.95` 与 `ended` 同等对待：仅把该集标 `is_completed = 1`（供单集 ✓ 与「已看 x/N」使用），不参与作品级状态。`ended` 时仍按 §5.1 在**同组内**取下一集并返回 `nextEpisodeKey`，只用于自动连播 |
 | 续看口径 | 「继续观看」排除的是 `read_status = 1` **且** `caughtUp`（§6）的作品。这样新集入库后 `media_latest_key` 变化、`caughtUp` 不再成立，已看完的作品自动回到继续观看，不需要把状态机做成可回退；也不会因为"看完后又看了 SP"把 `last_episode_key` 改写成 `SP1` 就误判 |
 | 手动改状态 | 直接写 `ani_user_opus.read_status`，并清零**该作品所有集**的 `watched_ms`；改为「已看完」时**必须同时把 `last_episode_key` 写为当前 `ani_opus.media_latest_key`、`last_media_id` 写为该 key 下 `is_deleted = 0 AND is_primary = 1` 的行（没有就置 NULL）**，否则 `caughtUp`（§6）不成立，作品会立刻弹回「继续观看」。改为「未看/在看」只清 `watched_ms`，不动 `last_episode_key`。用户继续播放时按新累计重新判定 |
-| 手动改状态的入口 | 现有 `POST /anime/userOpus/update`（`AniUserOpusUpdateDTO.readStatus`）就是这条路径，P2 起必须走上面的规则，不能只改 `read_status` 一列 |
+| 手动改状态的入口 | 前端两个入口：详情页动作栏「标记已看完」、首页卡片下拉菜单「标记已看完」（仅已追番且当前不是已看完时展示——未追番没有 `ani_user_opus` 记录，按 `opusId` 更新会报「无权操作」）。两者都调 `POST /anime/userOpus/update`（`AniUserOpusUpdateDTO.readStatus`），P2 起必须走上面的规则，不能只改 `read_status` 一列 |
 | 并发 | 状态更新使用条件 SQL（`where read_status = 0`），不读后写 |
 | 越权 | 报文里的 `userOpusId`、`userId` 一律忽略；只按登录态写入 |
 
@@ -787,7 +787,7 @@ GET /anime/update/page?pageNo&pageSize&opusId&start&end
 | 30 | 已看完 12 集后删掉第 12 集的文件 | 卡片显示「已看 11/11」，不出现「已看 12/11」（`completedCount` 与当前剧集集合取交集） |
 | 31 | 播放 `SP1` 后打开旧首页 | 不报映射异常（双写时 SP 的 `reading_num` 为空串），新首页显示 `SP1` |
 | 32 | 卡片 ✓ 的判定 | 只看观看状态：`read_status = 1` 出 ✓，「在看」「未看」都不出 ✓；手动标记「未看」后集数网格里每集的 ✓ 保留；12 集里只播完第 5 集（`read_status` 仍为 2）不出 ✓ |
-| 33 | 拖到 96% 直接关页面（未触发 `ended`），且该集就是正片最后一集 | 卡片出 ✓，且不再出现在「继续观看」：状态机把 `read_status` 一并置 1，只置 `is_completed` 会让作品一边打 ✓ 一边挂在首页 |
+| 33 | 拖到 96% 直接关页面（未触发 `ended`），且该集就是正片最后一集 | 该集标 `is_completed = 1`，作品状态仍是「在看」，卡片不出 ✓、作品也留在「继续观看」；只有手动标记已看完才变 |
 | 34 | 看完第 12 集后再看 SP1 | 卡片不出 NEW（`last_episode_key` 变成 `SP1`，只靠等值比较会永久误报），作品也不回到「继续观看」 |
 
 ### 8.2 媒体扫描
@@ -1038,3 +1038,4 @@ lambda 没有 upsert / `ON DUPLICATE KEY UPDATE`，进度表的写入（§5.2）
 | 2026-10-30 | P1 落地与实测：`MediaScanner`/`MediaScanExecutor`/`EpisodeParser`/`MediaPathUtils`/`MediaStreamer` 五个新类 + `AniMediaController`（扫描/状态/流）；旧 `OpusJobs.autoDiscoverResource` 与 `AniOpusService.autoDiscoverResource` 下线；`listByUser`/`getOpusMedia` 改读 `ani_media` 索引（新增 `ani_media.sql.xml` 两个 `<sql id>`）；三 profile 补 `sa-token.cookie`；前端抽 `API_BASE`、请求头改 `Authorization`。实测修正三处：①`file_mtime` 截断到秒（否则每轮扫描重写全部行）；②`relative_path` 改用真实路径计算（归一化在 Windows 下会转小写，展示字段不该丢大小写）；③JDBC URL 加 `rewriteBatchedStatements=true`（sqltoy `saveAll` 逐条发 SQL，1 万次往返把冷扫拖到 14.5s）。1 万文件冷扫 7.2s / 热扫 3.7s，连续三轮零变更；流接口 200/206/416/HEAD/401 全部实测通过 |
 | 2026-12-03 | 口径修正：「已看完」只认观看状态 `read_status = 1`（手动标记或播完最后一集自动置位），不再用 `caughtUp` / `completedCount >= mediaCount` 反推——实测「在看」的连载番追平当时最后一集后被算成已看完。卡片文案/角标/进度条改由 `readStatus` 单一来源，`isCompleted` 退化为它的镜像字段；`readStatus = 0` 时即使有播放位置也显示「未看」。同时修掉首页页签与筛选抽屉传中文状态（`已看`/`正在观看`/`未看`）被 MySQL 隐式转成 `0` 的问题，改传码值并保留后端中文兼容映射 |
 | 2026-12-04 | 口径再次收紧：「已看完」只允许**手动标记**。`PlaybackStateMachine.resolveReadStatus` 不再因「末集看完 / 拖到 95% / ended」把 `read_status` 置 1，播放上报最多把「未看」推进到「在看」（`applyReadStatus` 只做 0→2 条件更新）；`is_completed`（单集）仍按 `ended` / `position/duration ≥ 0.95` 判定，只用于单集 ✓ 与「已看 x/N」。原逻辑会让补番点开最新一集、单集资源看一遍、拖到片尾就整部变「已看完」。播放器末集提示改为「本集已看完」，验收 #6 同步 |
+| 2026-12-04 | 首页卡片下拉菜单加「标记已看完」，与详情页共用 `POST /anime/userOpus/update`；仅对已追番且未看完的作品展示（未追番无 `ani_user_opus` 记录，按 `opusId` 更新会被拒绝）。标记成功后，带观看状态筛选的页签重新拉列表，其余页签只改本地这一条，避免整页闪烁；同时通知「继续观看」重新拉取，被标记的作品立刻消失（原先要刷新页面）。验收 #33 同步为「拖到片尾不自动置已看完」 |
