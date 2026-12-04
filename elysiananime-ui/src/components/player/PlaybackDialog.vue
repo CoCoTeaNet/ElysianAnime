@@ -14,9 +14,24 @@
       <!-- 顶部栏：随控制条显隐 -->
       <div class="playback-dialog__header" :class="{'is-hidden': chromeHidden}">
         <span class="playback-dialog__title">{{ opusName }} {{ currentTitle }}</span>
-        <el-icon class="playback-dialog__close" :size="20" @click="requestClose">
-          <Close/>
-        </el-icon>
+        <div class="playback-dialog__actions">
+          <!-- 两种链路：直连原文件 / 服务端转成 MP4 -->
+          <div class="playback-dialog__modes" role="group" aria-label="播放链路">
+            <button
+                class="playback-dialog__mode"
+                :class="{'is-active': mode === 'direct'}"
+                title="直连：原文件直接播放，秒开、不占用服务器 CPU"
+                @click="switchMode('direct')">直连</button>
+            <button
+                class="playback-dialog__mode"
+                :class="{'is-active': mode === 'compat'}"
+                title="兼容：服务端转成 MP4，可播放 MKV / HEVC 等浏览器不支持的片源"
+                @click="switchMode('compat')">兼容</button>
+          </div>
+          <el-icon class="playback-dialog__close" :size="20" @click="requestClose">
+            <Close/>
+          </el-icon>
+        </div>
       </div>
 
       <!-- 播放器 / 错误态 -->
@@ -35,9 +50,22 @@
             v-else
             :error="error"
             :can-rescan="canRescan"
-            @retry="loadStream"
+            @retry="loadCurrent"
             @rescan="$emit('rescan')"
         />
+        <!-- 直连失败时给一个一步切换的出口，不用自己去找右上角 -->
+        <div v-if="error && mode === 'direct'" class="playback-dialog__fallback">
+          <el-button size="small" type="primary" plain @click="switchMode('compat')">
+            改用兼容模式重试
+          </el-button>
+        </div>
+        <!-- 兼容版本准备中：转封装通常几秒，转码会久一些 -->
+        <div v-if="preparing" class="playback-dialog__prepare">
+          <p class="playback-dialog__prepare-title">正在准备兼容版本</p>
+          <el-progress :percentage="prepareProgress" :stroke-width="6" :show-text="false"/>
+          <p class="playback-dialog__prepare-hint">{{ prepareMessage }} · {{ prepareProgress }}%</p>
+          <p class="playback-dialog__prepare-tip">首次播放需要把片源转成 MP4，完成后再次打开秒开</p>
+        </div>
         <!-- 自动下一集倒计时 -->
         <div v-if="countdown > 0" class="playback-dialog__next">
           <span>{{ countdown }} 秒后播放下一集</span>
@@ -75,6 +103,7 @@ import {
   PlaybackState,
   shouldRestartFromStart
 } from "@/composables/usePlaybackProgress";
+import {prepareTranscode, transcodeStatus, type TranscodeStatus} from "@/api/anime/ani-media-api";
 
 const props = defineProps<{
   visible: boolean;
@@ -101,6 +130,29 @@ const error = ref<string>('');
 const chromeVisible = ref<boolean>(true);
 const countdown = ref<number>(0);
 
+/**
+ * 播放链路：direct 直连原文件，compat 走服务端转封装 / 转码
+ * 偏好写 localStorage，下次打开沿用
+ */
+type PlaybackMode = 'direct' | 'compat';
+const MODE_STORAGE_KEY = 'ea.playback.mode';
+const mode = ref<PlaybackMode>(readMode());
+const preparing = ref<boolean>(false);
+const prepareProgress = ref<number>(0);
+const prepareMessage = ref<string>('');
+/** 兼容准备的轮询序号：切集 / 切链路时自增，旧轮询自动作废 */
+let prepareSeq = 0;
+let prepareTimer: number | null = null;
+
+function readMode(): PlaybackMode {
+  try {
+    return localStorage.getItem(MODE_STORAGE_KEY) === 'compat' ? 'compat' : 'direct';
+  } catch (e) {
+    // 隐私模式下 localStorage 可能不可用
+    return 'direct';
+  }
+}
+
 const reporter = createProgressReporter();
 let hideChromeTimer: number | null = null;
 let countdownTimer: number | null = null;
@@ -123,6 +175,8 @@ const currentTitle = computed(() => {
 });
 
 const streamUrl = (mediaId: string) => `${API_BASE}/anime/media/${mediaId}/stream`;
+/** 兼容链路：服务端转封装 / 转码后的 MP4，支持 Range 与拖动 */
+const compatUrl = (mediaId: string) => `${API_BASE}/anime/media/${mediaId}/transcode/stream`;
 
 const getState = (): PlaybackState => {
   const state = stageRef.value?.getState();
@@ -221,6 +275,136 @@ const loadStream = async () => {
   stage?.open(streamUrl(mediaId));
 };
 
+/** 停掉兼容准备轮询；序号自增让在途请求的回调直接退出 */
+const stopPrepare = () => {
+  prepareSeq += 1;
+  if (prepareTimer !== null) {
+    window.clearTimeout(prepareTimer);
+    prepareTimer = null;
+  }
+  preparing.value = false;
+};
+
+const applyPrepareStatus = (status: TranscodeStatus) => {
+  prepareProgress.value = Math.max(0, Math.min(100, status.progress || 0));
+  prepareMessage.value = status.videoCopy
+      ? '正在转封装（不重新编码，画质无损）'
+      : '正在转码（HEVC / AV1 等浏览器不支持的编码）';
+};
+
+/**
+ * 兼容链路：先让服务端准备 MP4，转好再交给播放器
+ * 转封装通常几秒，转码可能几分钟，期间显示进度并可切回直连
+ */
+const loadCompat = async (mediaId: string) => {
+  const seq = ++prepareSeq;
+  preparing.value = true;
+  prepareProgress.value = 0;
+  prepareMessage.value = '正在读取片源信息';
+  error.value = '';
+
+  const alive = () => seq === prepareSeq && mediaId === props.currentMediaId;
+
+  let res: any;
+  try {
+    res = await prepareTranscode(mediaId);
+  } catch (e: any) {
+    if (!alive()) {
+      return;
+    }
+    preparing.value = false;
+    error.value = e?.response?.data?.message || '兼容版本准备失败，请稍后重试';
+    return;
+  }
+  if (!alive()) {
+    return;
+  }
+  if (res?.code !== 200) {
+    preparing.value = false;
+    error.value = res?.message || '兼容版本准备失败';
+    return;
+  }
+  const first: TranscodeStatus = res.data;
+  if (first.state === 'READY') {
+    preparing.value = false;
+    openCompat(mediaId);
+    return;
+  }
+  if (first.state === 'FAILED') {
+    preparing.value = false;
+    error.value = first.message || '兼容版本准备失败';
+    return;
+  }
+  applyPrepareStatus(first);
+
+  const poll = async () => {
+    if (!alive()) {
+      return;
+    }
+    try {
+      const resp: any = await transcodeStatus(mediaId);
+      if (!alive()) {
+        return;
+      }
+      if (resp?.code === 200) {
+        const status: TranscodeStatus = resp.data;
+        if (status.state === 'READY') {
+          preparing.value = false;
+          openCompat(mediaId);
+          return;
+        }
+        if (status.state === 'FAILED') {
+          preparing.value = false;
+          error.value = status.message || '兼容版本准备失败';
+          return;
+        }
+        applyPrepareStatus(status);
+      }
+    } catch (e) {
+      // 单次轮询失败不打断，下一轮继续
+    }
+    prepareTimer = window.setTimeout(poll, 1000);
+  };
+  prepareTimer = window.setTimeout(poll, 800);
+};
+
+const openCompat = async (mediaId: string) => {
+  const stage = await waitForStage();
+  if (mediaId !== props.currentMediaId) {
+    return;
+  }
+  stage?.open(compatUrl(mediaId));
+};
+
+/** 按当前链路加载当前集；切集、切链路、重试都走这里 */
+const loadCurrent = () => {
+  stopPrepare();
+  error.value = '';
+  // 先关掉旧源，避免切换期间两个流同时占带宽
+  stageRef.value?.close();
+  if (mode.value === 'compat') {
+    loadCompat(props.currentMediaId);
+  } else {
+    loadStream();
+  }
+};
+
+/** 切换链路：记住当前位置，切完从原处继续 */
+const switchMode = (next: PlaybackMode) => {
+  if (next === mode.value) {
+    return;
+  }
+  const position = getState().currentTime || 0;
+  mode.value = next;
+  try {
+    localStorage.setItem(MODE_STORAGE_KEY, next);
+  } catch (e) {
+    // 存不下只影响下次默认值，不影响本次播放
+  }
+  pendingResumeSec = position > 0.5 ? Math.floor(position) : 0;
+  loadCurrent();
+};
+
 const onMetadata = () => {
   const state = getState();
   // 恢复进度必须等 metadata 就绪（不能固定延时），≥0.95 视为看完从头播
@@ -252,7 +436,9 @@ const onStreamError = () => {
   if (error.value) {
     return;
   }
-  error.value = '视频加载失败，可能是编码不支持（如 HEVC / AV1）';
+  error.value = mode.value === 'compat'
+      ? '兼容版本加载失败，请重试或切回直连'
+      : '视频加载失败，可能是编码不支持（如 HEVC / AV1），可改用兼容模式';
 };
 
 const onEnded = async () => {
@@ -329,6 +515,7 @@ const requestClose = () => {
   }
   closing = true;
   cancelCountdown();
+  stopPrepare();
   reporter.stopTimer();
   reporter.report('close', getState());
   stageRef.value?.close();
@@ -366,14 +553,14 @@ watch([() => props.visible, () => props.currentMediaId],
           window.addEventListener('pagehide', onPageHide);
           pagehideInstalled = true;
         }
-        loadStream();
+        loadCurrent();
         return;
       }
       if (mediaId && mediaId !== oldMediaId) {
         // 弹窗内换集：续播目标集自己的历史进度
         reporter.reset();
         pendingResumeSec = resumeSecFor(mediaId);
-        loadStream();
+        loadCurrent();
       }
     });
 
@@ -441,6 +628,7 @@ window.addEventListener('keydown', onKeydown);
 onBeforeUnmount(() => {
   window.removeEventListener('keydown', onKeydown);
   window.removeEventListener('pagehide', onPageHide);
+  stopPrepare();
   reporter.stopTimer();
   cancelCountdown();
 });
@@ -470,11 +658,99 @@ onBeforeUnmount(() => {
 
 .playback-dialog__title {
   font-size: 15px;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.playback-dialog__actions {
+  display: flex;
+  align-items: center;
+  gap: var(--ea-space-3);
+  flex: none;
+}
+
+/* 链路切换：两个小按钮，避免 Element 控件在暗色顶栏里显得笨重 */
+.playback-dialog__modes {
+  display: inline-flex;
+  border: 1px solid rgba(255, 255, 255, .18);
+  border-radius: 6px;
+  overflow: hidden;
+}
+
+.playback-dialog__mode {
+  padding: 3px 10px;
+  border: 0;
+  background: transparent;
+  color: #9CA3AF;
+  font-size: 12px;
+  line-height: 18px;
+  cursor: pointer;
+  transition: background 150ms, color 150ms;
+}
+
+.playback-dialog__mode:hover {
+  color: #E5E7EB;
+}
+
+.playback-dialog__mode.is-active {
+  background: rgba(255, 255, 255, .16);
+  color: #F9FAFB;
 }
 
 .playback-dialog__close {
   cursor: pointer;
   color: #E5E7EB;
+}
+
+/* 直连失败时的一步切换按钮 */
+.playback-dialog__fallback {
+  position: absolute;
+  left: 50%;
+  bottom: 56px;
+  transform: translateX(-50%);
+}
+
+/* 兼容版本准备遮罩：盖住播放器但保留控制条可点关闭 */
+.playback-dialog__prepare {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: var(--ea-space-3);
+  padding: 0 16%;
+  background: rgba(11, 11, 15, .9);
+  color: #E5E7EB;
+  text-align: center;
+}
+
+.playback-dialog__prepare-title {
+  margin: 0;
+  font-size: 15px;
+}
+
+.playback-dialog__prepare-hint {
+  margin: 0;
+  font-size: 12px;
+  color: #9CA3AF;
+}
+
+.playback-dialog__prepare-tip {
+  margin: 0;
+  font-size: 12px;
+  color: #6B7280;
+}
+
+.playback-dialog__prepare :deep(.el-progress) {
+  width: 260px;
+  max-width: 100%;
+}
+
+.playback-dialog__prepare :deep(.el-progress-bar__outer) {
+  background: rgba(255, 255, 255, .12);
 }
 
 .playback-dialog__stage {

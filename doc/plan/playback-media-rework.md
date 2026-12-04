@@ -484,6 +484,46 @@ composables/
 | 关闭 | flush → `destroy()` → 置空实例；`onDeactivated` 同样处理 |
 | 错误 | 文件不存在/编码不支持在弹窗内展示并可触发重扫 |
 
+#### 5.3.1 双播放链路（直连 / 兼容）
+
+浏览器只认 MP4 容器里的 H.264 + AAC：MKV 容器、HEVC/AV1 视频、AC3/DTS/FLAC 音轨直接 `<video>` 打开就是黑屏或报错。因此播放器提供两条链路，由用户实时切换，偏好本地记忆。
+
+| 链路 | 走什么 | 适用 | 代价 |
+|---|---|---|---|
+| 直连（默认） | `GET /anime/media/{mediaId}/stream`，原文件按 Range 输出 | MP4 / H.264 / AAC，秒开 | 编码不兼容时播不了 |
+| 兼容 | `GET /anime/media/{mediaId}/transcode/stream`，ffmpeg 转出的 MP4 | MKV 容器、HEVC / AV1、AC3 / DTS 音轨 | 首次要等服务端转完；占磁盘 |
+
+**为什么是"先转完再播"而不是边转边播**：fMP4 管道流拿不到总时长、拖动只能重启管道，进度条与续播会残废。落成 MP4 后可以完全复用 `MediaStreamer`（206 / 416 / HEAD 全都现成），同一集第二次打开秒开。
+
+**后端**（`MediaTranscodeService`）
+
+- 先用 `ffprobe` 探一次：视频是 `h264` 且 `yuv420p / yuvj420p` 时 `-c:v copy`（不重编码，只受磁盘 IO 限制）；否则 `libx264 -preset veryfast -crf 21 -pix_fmt yuv420p`。音频 `aac / mp3` 直接 copy，其余（AC3/DTS/FLAC/Opus）转 `aac 192k` 双声道
+- 只取 `0:v:0` + `0:a:0?`，`-sn -dn` 丢弃字幕与附件（MP4 的 `mov_text` 浏览器支持很差）；`-movflags +faststart` 保证边下边播；输出先写 `*.mp4.part`，成功后原子改名，失败清理
+- 缓存文件名 = `{mediaId}-{源文件字节数}-{源文件mtime}.mp4`：源文件被替换后文件名自然变化，旧缓存失效，不需要额外的表；同一集只保留最新一份
+- 并发上限 2（转码是重 CPU，开太多会拖慢播放请求），单集超时 3 小时；缓存总量超过 `transcode-max-gb`（默认 20GB）时按修改时间从旧到新淘汰
+- 状态：`IDLE`（没准备过）/ `RUNNING`（带 `progress`、`videoCopy`、`audioCopy`）/ `READY` / `FAILED`（带 `message`）。`prepare` 幂等：已就绪直接返回，正在转返回进度，失败过会重试
+
+**接口**
+
+| 方法 | 路径 | 说明 |
+|---|---|---|
+| `POST` | `/anime/media/{mediaId}/transcode` | 触发准备，幂等；登录即可 |
+| `GET` | `/anime/media/{mediaId}/transcode/status` | 轮询进度，登录即可 |
+| `GET` / `HEAD` | `/anime/media/{mediaId}/transcode/stream` | 兼容版本输出，支持 Range；**未就绪返回 409**（不要当 404 处理），未登录 401 |
+
+**前端**（`PlaybackDialog.vue`）
+
+- 顶部栏右侧「直连 / 兼容」两个小按钮，切换时记住 `currentTime`，切完从原位置续播；选择写入 `localStorage['ea.playback.mode']`，下次打开沿用
+- 兼容模式下先 `prepare`，再按 1s 轮询 `status`，期间覆盖一层进度遮罩（转封装几秒、转码可能几分钟），可随时切回直连；轮询用自增序号，切集 / 切链路 / 关窗时旧轮询自动作废
+- 直连报错时错误态下面给一个「改用兼容模式重试」按钮，不用用户自己去找右上角
+
+**已知边界**
+
+- 首次兼容播放要等转换完成，长片 HEVC 转码可能数分钟；转好之后同一片源秒开
+- 兼容链路**不带字幕**：内封字幕（ASS/PGS）在 MP4 里浏览器放不出来，需要后续单独做字幕轨抽取（外挂 `<track>` / jassub）
+- 没有音轨的片源 `-map 0:a:0?` 会跳过音频，不会报错
+- 容器部署时缓存目录要落在卷上（`/app/files/transcode/`），否则重建容器后缓存全丢、要重转
+
 ### 5.4 通知删除与更新动态
 
 **删除清单**
@@ -595,6 +635,7 @@ GET /anime/update/page?pageNo&pageSize&opusId&start&end
 | `GET /anime/opus/cover` | 不变 | 已支持 `w/h`，本轮不动 |
 | `GET /anime/notify/*` | 删除 | 由 `/anime/update/*` 取代 |
 | — | `POST /anime/media/scan`、`GET /anime/media/scan/status`、`POST /anime/media/scan/{opusId}` | 扫描；两个 POST 仅管理员 |
+| — | `POST /anime/media/{mediaId}/transcode`、`GET /anime/media/{mediaId}/transcode/status`、`GET|HEAD /anime/media/{mediaId}/transcode/stream` | 兼容链路（见 §5.3.1）；`prepare` 幂等，`stream` 未就绪返回 409 |
 | — | `GET /anime/update/latest`、`GET /anime/update/page` | 更新动态，登录可见 |
 
 **过渡期（P2 → P4）兼容**：后端接口先于新前端上线，旧页面在这段时间仍会被访问，不能直接删旧接口：
@@ -1039,3 +1080,4 @@ lambda 没有 upsert / `ON DUPLICATE KEY UPDATE`，进度表的写入（§5.2）
 | 2026-12-03 | 口径修正：「已看完」只认观看状态 `read_status = 1`（手动标记或播完最后一集自动置位），不再用 `caughtUp` / `completedCount >= mediaCount` 反推——实测「在看」的连载番追平当时最后一集后被算成已看完。卡片文案/角标/进度条改由 `readStatus` 单一来源，`isCompleted` 退化为它的镜像字段；`readStatus = 0` 时即使有播放位置也显示「未看」。同时修掉首页页签与筛选抽屉传中文状态（`已看`/`正在观看`/`未看`）被 MySQL 隐式转成 `0` 的问题，改传码值并保留后端中文兼容映射 |
 | 2026-12-04 | 口径再次收紧：「已看完」只允许**手动标记**。`PlaybackStateMachine.resolveReadStatus` 不再因「末集看完 / 拖到 95% / ended」把 `read_status` 置 1，播放上报最多把「未看」推进到「在看」（`applyReadStatus` 只做 0→2 条件更新）；`is_completed`（单集）仍按 `ended` / `position/duration ≥ 0.95` 判定，只用于单集 ✓ 与「已看 x/N」。原逻辑会让补番点开最新一集、单集资源看一遍、拖到片尾就整部变「已看完」。播放器末集提示改为「本集已看完」，验收 #6 同步 |
 | 2026-12-04 | 首页卡片下拉菜单加「标记已看完」，与详情页共用 `POST /anime/userOpus/update`；仅对已追番且未看完的作品展示（未追番无 `ani_user_opus` 记录，按 `opusId` 更新会被拒绝）。标记成功后，带观看状态筛选的页签重新拉列表，其余页签只改本地这一条，避免整页闪烁；同时通知「继续观看」重新拉取，被标记的作品立刻消失（原先要刷新页面）。验收 #33 同步为「拖到片尾不自动置已看完」 |
+| 2026-12-04 | 新增 §5.3.1 双播放链路：直连（原文件 Range）之外增加「兼容」链路，由 `MediaTranscodeService` 用 ffmpeg 把 MKV / HEVC / AC3 等浏览器放不了的片源转成标准 MP4（H.264 8bit 直接 `-c:v copy`，AAC/MP3 直接 copy，其余转 AAC 192k），先转完再按普通 Range 播放以保住进度条与续播；缓存名带源文件体积与 mtime 自动失效，同集只留最新一份，并发 2、单集超时 3h、总量 20GB 按 LRU 淘汰；新增 `prepare` / `status` / `transcode/stream`（未就绪 409）三个接口；播放器右上角「直连 / 兼容」实时切换并从原位置续播，偏好存 `localStorage['ea.playback.mode']`，直连报错时给一键切换出口。已知边界：首次要等转换、兼容链路不带内封字幕 |

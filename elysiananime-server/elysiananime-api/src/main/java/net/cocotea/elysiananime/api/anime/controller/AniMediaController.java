@@ -8,6 +8,8 @@ import net.cocotea.elysiananime.api.anime.media.FfmpegStatus;
 import net.cocotea.elysiananime.api.anime.media.MediaScanStatus;
 import net.cocotea.elysiananime.api.anime.media.MediaScanner;
 import net.cocotea.elysiananime.api.anime.media.MediaStreamer;
+import net.cocotea.elysiananime.api.anime.media.MediaTranscodeService;
+import net.cocotea.elysiananime.api.anime.media.TranscodeStatus;
 import net.cocotea.elysiananime.api.anime.model.po.AniMedia;
 import net.cocotea.elysiananime.common.model.ApiResult;
 import net.cocotea.elysiananime.common.model.BusinessException;
@@ -51,6 +53,9 @@ public class AniMediaController {
 
     @Inject
     private FfmpegInstaller ffmpegInstaller;
+
+    @Inject
+    private MediaTranscodeService mediaTranscodeService;
 
     @Db
     private LightDao lightDao;
@@ -142,5 +147,82 @@ public class AniMediaController {
             return;
         }
         mediaStreamer.stream(media, ctx);
+    }
+
+    /**
+     * 触发兼容链路（转封装 / 转码），幂等：已就绪直接返回，正在转返回进度
+     */
+    @Post
+    @Mapping("/{mediaId}/transcode")
+    public ApiResult<TranscodeStatus> transcode(@Path("mediaId") BigInteger mediaId) {
+        if (!StpUtil.isLogin()) {
+            return new ApiResult<>(401, null, "未登录");
+        }
+        AniMedia media = loadMedia(mediaId);
+        if (media == null) {
+            return new ApiResult<>(404, null, "资源不存在");
+        }
+        try {
+            return ApiResult.ok(mediaTranscodeService.prepare(media));
+        } catch (BusinessException e) {
+            return new ApiResult<>(500, null, e.getErrorMsg());
+        }
+    }
+
+    /**
+     * 兼容链路准备进度（登录即可），前端按 state 轮询
+     */
+    @Get
+    @Mapping("/{mediaId}/transcode/status")
+    public ApiResult<TranscodeStatus> transcodeStatus(@Path("mediaId") BigInteger mediaId) {
+        if (!StpUtil.isLogin()) {
+            return new ApiResult<>(401, null, "未登录");
+        }
+        AniMedia media = loadMedia(mediaId);
+        if (media == null) {
+            return new ApiResult<>(404, null, "资源不存在");
+        }
+        return ApiResult.ok(mediaTranscodeService.status(media));
+    }
+
+    /**
+     * 兼容版本输出：与直连一样支持 Range / 206 / HEAD / 416
+     */
+    @Mapping(value = "/{mediaId}/transcode/stream", method = {MethodType.GET, MethodType.HEAD})
+    public void transcodeStream(@Path("mediaId") BigInteger mediaId, Context ctx) throws IOException {
+        try {
+            StpUtil.checkLogin();
+        } catch (Exception e) {
+            mediaStreamer.writeError(ctx, 401, "未登录");
+            return;
+        }
+        AniMedia media = loadMedia(mediaId);
+        if (media == null) {
+            mediaStreamer.writeError(ctx, 404, "资源不存在");
+            return;
+        }
+        java.nio.file.Path cached = mediaTranscodeService.cachedFile(media);
+        if (cached == null) {
+            // 前端按 409 判定「还没准备好」，不要当成文件缺失
+            mediaStreamer.writeError(ctx, 409, "兼容版本正在准备");
+            return;
+        }
+        mediaStreamer.streamCache(cached, ctx);
+    }
+
+    /**
+     * 读媒体索引行；不存在或已软删返回 null
+     */
+    private AniMedia loadMedia(BigInteger mediaId) {
+        try {
+            AniMedia media = lightDao.loadById(AniMedia.class, mediaId);
+            if (media == null || (media.getIsDeleted() != null && media.getIsDeleted() == 1)) {
+                return null;
+            }
+            return media;
+        } catch (Exception e) {
+            log.error("读取媒体失败 mediaId={}", mediaId, e);
+            return null;
+        }
     }
 }

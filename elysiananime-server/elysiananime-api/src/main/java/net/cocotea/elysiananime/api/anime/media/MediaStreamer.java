@@ -62,11 +62,36 @@ public class MediaStreamer {
             writeError(ctx, 404, "资源不存在");
             return;
         }
+        writeFile(path, media.getExtension(), media.getFileName(), ctx);
+    }
+
+    /**
+     * 输出兼容链路产出的缓存文件（固定 mp4）
+     *
+     * @param path 缓存文件
+     * @param ctx  上下文
+     */
+    public void streamCache(java.nio.file.Path path, Context ctx) throws IOException {
+        try {
+            if (path == null || !Files.isRegularFile(path)) {
+                writeError(ctx, 404, "兼容版本尚未就绪");
+                return;
+            }
+            writeFile(path, "mp4", "compat.mp4", ctx);
+        } finally {
+            markHandled(ctx);
+        }
+    }
+
+    /**
+     * 按 Range 输出磁盘上的一个普通文件
+     */
+    private void writeFile(java.nio.file.Path path, String extension, String fileName, Context ctx) throws IOException {
         long total;
         try {
             total = Files.size(path);
         } catch (IOException e) {
-            log.warn("媒体文件不可读 mediaId={} path={}", media.getId(), path);
+            log.warn("媒体文件不可读 path={}", path);
             writeError(ctx, 500, "读取媒体失败");
             return;
         }
@@ -95,9 +120,9 @@ public class MediaStreamer {
 
         ctx.status(partial ? 206 : 200);
         ctx.headerSet("Accept-Ranges", "bytes");
-        ctx.contentType(contentType(media.getExtension()));
+        ctx.contentType(contentType(extension));
         ctx.contentLength(length);
-        ctx.headerSet("Content-Disposition", contentDisposition(media.getFileName()));
+        ctx.headerSet("Content-Disposition", contentDisposition(fileName));
         if (partial) {
             ctx.headerSet("Content-Range", "bytes " + range.start + "-" + range.end + "/" + total);
         }
@@ -113,7 +138,7 @@ public class MediaStreamer {
             file.seek(start);
             ctx.output(input);
         } catch (Exception e) {
-            log.error("媒体流输出失败 mediaId={}", media.getId(), e);
+            log.error("媒体流输出失败 path={}", path, e);
             if (!ctx.isHeadersSent()) {
                 ctx.status(500);
             }
@@ -123,7 +148,7 @@ public class MediaStreamer {
     /**
      * 路径必须在配置的资源根目录内，且是普通文件
      */
-    private java.nio.file.Path resolveMediaPath(String filePath) {
+    public java.nio.file.Path resolveMediaPath(String filePath) {
         if (StrUtil.isBlank(filePath)) {
             return null;
         }

@@ -29,7 +29,7 @@ import static org.junit.jupiter.api.Assumptions.assumeTrue;
 /**
  * 播放进度集成测试（连本机 MySQL）
  * <p>
- * 覆盖：自动建档、幂等、乱序丢弃、越权拒绝、末集置「已看」、新集入库后回到继续观看。
+ * 覆盖：自动建档、幂等、乱序丢弃、越权拒绝、末集只推进到「在看」、新集入库后回到继续观看。
  *
  * @author CoCoTea
  * @since 3.1.0
@@ -140,20 +140,26 @@ public class AniPlaybackServiceTest extends SolonTestSupport {
     }
 
     /**
-     * 播完正片最后一集：状态置「已看」，并退出「继续观看」
+     * 播完正片最后一集：不会自动变成「已看完」。
+     * <p>
+     * 「已看完」只认手动标记；单集 ✓ 仍然照常置位，作品也仍留在「继续观看」。
      */
     @Test
-    public void finishedLastEpisodeMarksRead() throws BusinessException {
+    public void finishedLastEpisodeDoesNotAutoMarkRead() throws BusinessException {
         playbackService.report(USER_ID, report(MEDIA_EP1, 30_000L, 10_000L, "s1", 1));
         playbackService.report(USER_ID, report(MEDIA_EP2, EPISODE_DURATION_MS, 10_000L, "s1", 2));
 
         Map<String, Object> userOpus = queryOne(
                 "select read_status from ani_user_opus where user_id = ? and opus_id = ?", USER_ID, OPUS_ID);
-        Assertions.assertEquals(PlaybackStateMachine.READ_STATUS_IS_READ, userOpus.get("read_status"));
+        Assertions.assertNotEquals(PlaybackStateMachine.READ_STATUS_IS_READ, userOpus.get("read_status"),
+                "播完也不能自动置已看完");
+
+        AniUserOpusProgress last = findProgress(USER_ID, "2");
+        Assertions.assertEquals(1, last.getIsCompleted(), "单集看完仍要打 ✓");
 
         List<AniContinueVO> list = playbackService.continueList(USER_ID, 3);
-        Assertions.assertTrue(list.stream().noneMatch(item -> OPUS_ID.equals(item.getOpusId())),
-                "看完最新一集的作品不该继续出现在继续观看");
+        Assertions.assertTrue(list.stream().anyMatch(item -> OPUS_ID.equals(item.getOpusId())),
+                "没手动标记已看完，作品仍应留在继续观看");
     }
 
     /**
@@ -174,10 +180,10 @@ public class AniPlaybackServiceTest extends SolonTestSupport {
     }
 
     /**
-     * 看完正片再看 SP：SP 不应把作品改成「已看」，也不该重新挂回继续观看
+     * 看完正片再看 SP：状态停在「在看」，继续观看的续播点跟着换成 SP
      */
     @Test
-    public void extraEpisodeDoesNotMarkRead() throws BusinessException {
+    public void extraEpisodeKeepsReadingAndTracksLastKey() throws BusinessException {
         playbackService.report(USER_ID, report(MEDIA_EP1, 30_000L, 10_000L, "s1", 1));
         playbackService.report(USER_ID, report(MEDIA_EP2, EPISODE_DURATION_MS, 10_000L, "s1", 2));
         playbackService.report(USER_ID, report(MEDIA_SP1, 60_000L, 10_000L, "s1", 3));
@@ -185,12 +191,14 @@ public class AniPlaybackServiceTest extends SolonTestSupport {
         Map<String, Object> userOpus = queryOne(
                 "select read_status, last_episode_key from ani_user_opus where user_id = ? and opus_id = ?",
                 USER_ID, OPUS_ID);
-        Assertions.assertEquals(PlaybackStateMachine.READ_STATUS_IS_READ, userOpus.get("read_status"));
+        Assertions.assertNotEquals(PlaybackStateMachine.READ_STATUS_IS_READ, userOpus.get("read_status"),
+                "SP 不该把作品改成已看完");
         Assertions.assertEquals("SP1", userOpus.get("last_episode_key"));
 
         List<AniContinueVO> list = playbackService.continueList(USER_ID, 3);
-        Assertions.assertTrue(list.stream().noneMatch(item -> OPUS_ID.equals(item.getOpusId())),
-                "看完正片再看 SP 不该回到继续观看");
+        AniContinueVO item = list.stream().filter(x -> OPUS_ID.equals(x.getOpusId())).findFirst().orElse(null);
+        Assertions.assertNotNull(item, "未标记已看完，应留在继续观看");
+        Assertions.assertEquals("SP1", item.getEpisodeKey(), "续播点应跟着换成 SP");
     }
 
     /**

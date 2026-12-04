@@ -43,4 +43,16 @@ public class FfmpegProp {
      */
     @Inject("${elysiananime.ffmpeg.mirror:}")
     private String mirror;
+
+    /**
+     * 兼容链路（转封装 / 转码）产出文件的存放目录
+     */
+    @Inject("${elysiananime.ffmpeg.transcode-home:./Files/transcode/}")
+    private String transcodeHome;
+
+    /**
+     * 兼容链路缓存总量上限（GB），超出后按最久未访问淘汰
+     */
+    @Inject("${elysiananime.ffmpeg.transcode-max-gb:20}")
+    private int transcodeMaxGb;
 }
