@@ -520,9 +520,48 @@ composables/
 **已知边界**
 
 - 首次兼容播放要等转换完成，长片 HEVC 转码可能数分钟；转好之后同一片源秒开
-- 兼容链路**不带字幕**：内封字幕（ASS/PGS）在 MP4 里浏览器放不出来，需要后续单独做字幕轨抽取（外挂 `<track>` / jassub）
+- 兼容链路**不内嵌字幕**：MP4 里的 `mov_text` 浏览器支持很差，字幕改走外挂 WebVTT（见 §5.3.2），两条链路都能用
 - 没有音轨的片源 `-map 0:a:0?` 会跳过音频，不会报错
 - 容器部署时缓存目录要落在卷上（`/app/files/transcode/`），否则重建容器后缓存全丢、要重转
+
+#### 5.3.2 内封字幕（抽成 WebVTT）
+
+**结论先说**：浏览器从不渲染视频容器里的字幕轨。实测同一份 MKV（H.264 + AAC + SRT + ASS）直连能正常播放，但 `video.textTracks.length === 0`，暂停在 ASS 字幕时间段画面干净；带 `mov_text` 的 MP4 同样为 0。所以「内封字幕能不能看」与容器、编码无关，**必须由服务端抽出来变成外挂轨**。
+
+**方案：ffmpeg 抽成 WebVTT + `<track>` 挂载**。相比服务端烧录（必然重编码、只能一种语言）和 jassub（多 1.5MB wasm、字幕层要自己叠），这条路改动最小，SRT / ASS / mov_text 全覆盖，缺点是 ASS 特效样式丢失（只剩台词与时间轴）。
+
+**后端**（`MediaSubtitleService`）
+
+- `ffprobe -show_streams` 列出字幕流，只保留文本编码（`subrip` / `ass` / `ssa` / `mov_text` / `webvtt` 等）；`hdmv_pgs_subtitle`、`dvd_subtitle`、`dvb_subtitle` 这类图形字幕直接跳过，前端也就不会出现选了没反应的选项
+- 轨道标识用 **ffprobe 的绝对流索引**（`-map 0:{index}`），不用字幕内部的相对序号：中间夹一条 PGS 也不会错位
+- 抽取：`-map 0:{index} -c:s webvtt -f webvtt`，先写 `*.part` 再原子改名；超时 60s，失败按「没有这条字幕」返回 404
+- 缓存：`{mediaId}-{源文件字节数}-{mtime}-s{index}.vtt`，源文件换了自动失效；同集同轨只留最新一份。vtt 只有几十 KB，不做容量淘汰
+- 探测结果按 `mediaId-{size}-{mtime}` 缓存在内存（超过 512 条清空），避免每次播放都起 ffprobe
+- ffmpeg 未就绪、源文件读不到时返回**空列表**而不是报错：少一个字幕功能不该让播放弹窗整体失败
+
+**接口**
+
+| 方法 | 路径 | 说明 |
+|---|---|---|
+| `GET` | `/anime/media/{mediaId}/subtitles` | 文本字幕轨列表（`index` / `codec` / `language` / `title` / `default` / `label`），无内封字幕返回空数组 |
+| `GET` / `HEAD` | `/anime/media/{mediaId}/subtitle/{streamIndex}` | 该轨的 WebVTT（`text/vtt; charset=utf-8`）；轨不存在 404，未登录 401 |
+
+两个接口都在 `/anime/media/**` 这条被拦截器放行的路由下，登录校验由 handler 自己 `StpUtil` 完成；vtt 由 `<track src>` 直接请求，带的是 Sa-Token cookie。
+
+**前端**（`VideoStage.vue` / `PlaybackDialog.vue`）
+
+- `<track>` 元素由 `VideoStage` 挂在 `player.video` 上，`kind=subtitles`，全屏时字幕跟随画面
+- **mode 必须在元素进入 `textTracks` 列表之后再设**：`append` 完立刻设会被浏览器的默认轨规则覆盖，实测出现两条字幕同时 `showing`；现在统一在挂完 + `setTimeout(0)` + 每条轨 `load` 事件后按 `data-index` 校准，只有选中的那条是 `showing`
+- 顶部栏「字幕」下拉：`关闭字幕` + 各轨文案（轨标题 > 语言中文名 > `字幕 N`）；偏好按**语言码**存 `localStorage['ea.playback.subtitle']`，跨集跨片源都能命中，`off` 表示用户明确关闭
+- 切集 / 切链路时先清掉旧轨再拉新列表，避免新集画面挂上一集的字幕；字幕与视频并行请求，互不阻塞
+- 原生字幕层默认贴底，会被 xgplayer 控制条压住，用 `video::-webkit-media-text-track-container { transform: translateY(-48px) }` 整层上移（Chromium / Safari 支持；Firefox 保持默认位置）
+
+**已知边界**
+
+- ASS 抽成 vtt 后**样式全丢**（字体、描边、位置、OP/ED 特效），只剩纯文本 + 时间轴；要保样式得换 jassub
+- PGS / VobSub 等图形字幕不支持，需要 OCR，不在本期范围
+- 兼容链路的转封装不做时间基重置，若源文件时间轴不从 0 开始，字幕与画面可能有固定偏移（常见片源不受影响）
+- 首次选中某条轨要等服务端抽一次（通常 <1s），之后命中缓存；vtt 响应带 `Cache-Control: private, max-age=86400`
 
 ### 5.4 通知删除与更新动态
 
@@ -636,6 +675,7 @@ GET /anime/update/page?pageNo&pageSize&opusId&start&end
 | `GET /anime/notify/*` | 删除 | 由 `/anime/update/*` 取代 |
 | — | `POST /anime/media/scan`、`GET /anime/media/scan/status`、`POST /anime/media/scan/{opusId}` | 扫描；两个 POST 仅管理员 |
 | — | `POST /anime/media/{mediaId}/transcode`、`GET /anime/media/{mediaId}/transcode/status`、`GET|HEAD /anime/media/{mediaId}/transcode/stream` | 兼容链路（见 §5.3.1）；`prepare` 幂等，`stream` 未就绪返回 409 |
+| — | `GET /anime/media/{mediaId}/subtitles`、`GET\|HEAD /anime/media/{mediaId}/subtitle/{streamIndex}` | 内封字幕（见 §5.3.2）；列表无字幕返回空数组，vtt 轨不存在 404 |
 | — | `GET /anime/update/latest`、`GET /anime/update/page` | 更新动态，登录可见 |
 
 **过渡期（P2 → P4）兼容**：后端接口先于新前端上线，旧页面在这段时间仍会被访问，不能直接删旧接口：
@@ -1081,3 +1121,4 @@ lambda 没有 upsert / `ON DUPLICATE KEY UPDATE`，进度表的写入（§5.2）
 | 2026-12-04 | 口径再次收紧：「已看完」只允许**手动标记**。`PlaybackStateMachine.resolveReadStatus` 不再因「末集看完 / 拖到 95% / ended」把 `read_status` 置 1，播放上报最多把「未看」推进到「在看」（`applyReadStatus` 只做 0→2 条件更新）；`is_completed`（单集）仍按 `ended` / `position/duration ≥ 0.95` 判定，只用于单集 ✓ 与「已看 x/N」。原逻辑会让补番点开最新一集、单集资源看一遍、拖到片尾就整部变「已看完」。播放器末集提示改为「本集已看完」，验收 #6 同步 |
 | 2026-12-04 | 首页卡片下拉菜单加「标记已看完」，与详情页共用 `POST /anime/userOpus/update`；仅对已追番且未看完的作品展示（未追番无 `ani_user_opus` 记录，按 `opusId` 更新会被拒绝）。标记成功后，带观看状态筛选的页签重新拉列表，其余页签只改本地这一条，避免整页闪烁；同时通知「继续观看」重新拉取，被标记的作品立刻消失（原先要刷新页面）。验收 #33 同步为「拖到片尾不自动置已看完」 |
 | 2026-12-04 | 新增 §5.3.1 双播放链路：直连（原文件 Range）之外增加「兼容」链路，由 `MediaTranscodeService` 用 ffmpeg 把 MKV / HEVC / AC3 等浏览器放不了的片源转成标准 MP4（H.264 8bit 直接 `-c:v copy`，AAC/MP3 直接 copy，其余转 AAC 192k），先转完再按普通 Range 播放以保住进度条与续播；缓存名带源文件体积与 mtime 自动失效，同集只留最新一份，并发 2、单集超时 3h、总量 20GB 按 LRU 淘汰；新增 `prepare` / `status` / `transcode/stream`（未就绪 409）三个接口；播放器右上角「直连 / 兼容」实时切换并从原位置续播，偏好存 `localStorage['ea.playback.mode']`，直连报错时给一键切换出口。已知边界：首次要等转换、兼容链路不带内封字幕 |
+| 2026-12-04 | 新增 §5.3.2 内封字幕：实测确认浏览器不渲染容器内字幕轨（直连 MKV 能播但 `textTracks=0`，带 mov_text 的 MP4 同样为 0），改为服务端抽 WebVTT。`MediaSubtitleService` 用 ffprobe 列出文本字幕轨（跳过 PGS/VobSub 图形字幕），按绝对流索引 `-map 0:{index} -c:s webvtt` 抽取，`*.part` 原子落盘，缓存名带体积与 mtime，内存缓存探测结果；新增 `GET /anime/media/{id}/subtitles` 与 `GET|HEAD /anime/media/{id}/subtitle/{index}`（`text/vtt`，未登录 401）。前端 `VideoStage` 把 `<track>` 挂到 `player.video`，mode 在 `textTracks` 列表稳定后统一校准（否则两条字幕同时 showing），原生字幕层用 `::-webkit-media-text-track-container` 上移 48px 避让控制条；播放器顶部加「字幕」下拉，偏好按语言码存 `localStorage['ea.playback.subtitle']`，切集/切链路自动重挂。已知边界：ASS 样式丢失、图形字幕不支持 |

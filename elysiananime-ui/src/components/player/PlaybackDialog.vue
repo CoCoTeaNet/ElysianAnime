@@ -15,6 +15,37 @@
       <div class="playback-dialog__header" :class="{'is-hidden': chromeHidden}">
         <span class="playback-dialog__title">{{ opusName }} {{ currentTitle }}</span>
         <div class="playback-dialog__actions">
+          <!-- 内封字幕：服务端抽成 WebVTT 后由浏览器原生字幕层渲染 -->
+          <el-dropdown
+              v-if="subtitleList.length"
+              trigger="click"
+              placement="bottom-end"
+              @command="onSelectSubtitle"
+          >
+            <button
+                class="playback-dialog__mode playback-dialog__sub-btn"
+                :class="{'is-active': activeSubtitle !== null}"
+                title="内封字幕（服务端抽成 WebVTT）"
+            >
+              {{ activeSubtitleLabel || '字幕' }}
+              <el-icon :size="12"><ArrowDown/></el-icon>
+            </button>
+            <template #dropdown>
+              <el-dropdown-menu>
+                <el-dropdown-item command="off">
+                  {{ activeSubtitle === null ? '✓ ' : '' }}关闭字幕
+                </el-dropdown-item>
+                <el-dropdown-item
+                    v-for="(track, trackIndex) in subtitleList"
+                    :key="track.index"
+                    :command="String(track.index)"
+                    :divided="trackIndex === 0"
+                >
+                  {{ (activeSubtitle === track.index ? '✓ ' : '') + track.label }}
+                </el-dropdown-item>
+              </el-dropdown-menu>
+            </template>
+          </el-dropdown>
           <!-- 两种链路：直连原文件 / 服务端转成 MP4 -->
           <div class="playback-dialog__modes" role="group" aria-label="播放链路">
             <button
@@ -90,7 +121,7 @@
 
 <script setup lang="ts">
 import {computed, onBeforeUnmount, ref, watch} from "vue";
-import {Close} from "@element-plus/icons-vue";
+import {ArrowDown, Close} from "@element-plus/icons-vue";
 import {ElMessage} from "element-plus";
 import {router} from "@/router";
 import {API_BASE} from "@/utils/axios-util";
@@ -103,7 +134,7 @@ import {
   PlaybackState,
   shouldRestartFromStart
 } from "@/composables/usePlaybackProgress";
-import {prepareTranscode, transcodeStatus, type TranscodeStatus} from "@/api/anime/ani-media-api";
+import {prepareTranscode, subtitleTracks, transcodeStatus, type SubtitleTrack, type TranscodeStatus} from "@/api/anime/ani-media-api";
 
 const props = defineProps<{
   visible: boolean;
@@ -177,6 +208,101 @@ const currentTitle = computed(() => {
 const streamUrl = (mediaId: string) => `${API_BASE}/anime/media/${mediaId}/stream`;
 /** 兼容链路：服务端转封装 / 转码后的 MP4，支持 Range 与拖动 */
 const compatUrl = (mediaId: string) => `${API_BASE}/anime/media/${mediaId}/transcode/stream`;
+/** 内封字幕抽出来的 WebVTT，给 <track> 直接请求（鉴权走 cookie） */
+const subtitleUrl = (mediaId: string, index: number) => `${API_BASE}/anime/media/${mediaId}/subtitle/${index}`;
+
+/**
+ * 字幕偏好存语言而不是轨序号：不同集 / 不同片源的字幕轨序号会变，语言才稳定。
+ * 'off' 表示用户明确关掉，空字符串表示从没选过（默认不挂字幕）。
+ */
+const SUBTITLE_STORAGE_KEY = 'ea.playback.subtitle';
+const subtitleList = ref<SubtitleTrack[]>([]);
+const activeSubtitle = ref<number | null>(null);
+/** 字幕请求序号：切集时自增，旧响应直接丢弃，避免串到下一集的轨上 */
+let subtitleSeq = 0;
+
+const readSubtitlePref = (): string => {
+  try {
+    return localStorage.getItem(SUBTITLE_STORAGE_KEY) || '';
+  } catch (e) {
+    return '';
+  }
+};
+
+const writeSubtitlePref = (value: string) => {
+  try {
+    localStorage.setItem(SUBTITLE_STORAGE_KEY, value);
+  } catch (e) {
+    // 存不下只影响下次默认，不影响本次播放
+  }
+};
+
+const activeSubtitleLabel = computed(() => {
+  const found = subtitleList.value.find(item => item.index === activeSubtitle.value);
+  return found ? found.label : '';
+});
+
+/** 把当前列表与选中轨同步给播放器；播放器还没建好时由它自己存着，建好后挂载 */
+const applySubtitles = () => {
+  const mediaId = props.currentMediaId;
+  const sources = subtitleList.value.map(item => ({
+    index: item.index,
+    label: item.label,
+    lang: item.language || '',
+    src: subtitleUrl(mediaId, item.index)
+  }));
+  stageRef.value?.setSubtitles(sources, activeSubtitle.value);
+};
+
+const resetSubtitles = () => {
+  subtitleSeq += 1;
+  subtitleList.value = [];
+  activeSubtitle.value = null;
+  stageRef.value?.setSubtitles([], null);
+};
+
+/**
+ * 拉取当前集的字幕轨；没有内封字幕就保持空列表，界面上不出现入口
+ */
+const loadSubtitles = async (mediaId: string) => {
+  const seq = ++subtitleSeq;
+  try {
+    const res: any = await subtitleTracks(mediaId);
+    if (seq !== subtitleSeq || mediaId !== props.currentMediaId) {
+      return;
+    }
+    const list: SubtitleTrack[] = res?.code === 200 ? (res.data || []) : [];
+    subtitleList.value = list;
+    const pref = readSubtitlePref();
+    const matched = pref && pref !== 'off'
+        ? list.find(item => item.language === pref || item.label === pref)
+        : undefined;
+    activeSubtitle.value = matched ? matched.index : null;
+    applySubtitles();
+  } catch (e) {
+    if (seq !== subtitleSeq) {
+      return;
+    }
+    subtitleList.value = [];
+    activeSubtitle.value = null;
+  }
+};
+
+const onSelectSubtitle = (command: string | number) => {
+  if (command === 'off') {
+    activeSubtitle.value = null;
+    writeSubtitlePref('off');
+  } else {
+    const index = Number(command);
+    const track = subtitleList.value.find(item => item.index === index);
+    if (!track) {
+      return;
+    }
+    activeSubtitle.value = index;
+    writeSubtitlePref(track.language || track.label);
+  }
+  applySubtitles();
+};
 
 const getState = (): PlaybackState => {
   const state = stageRef.value?.getState();
@@ -380,6 +506,8 @@ const openCompat = async (mediaId: string) => {
 const loadCurrent = () => {
   stopPrepare();
   error.value = '';
+  // 换源前先清掉上一集的字幕，避免新集画面挂旧集字幕
+  resetSubtitles();
   // 先关掉旧源，避免切换期间两个流同时占带宽
   stageRef.value?.close();
   if (mode.value === 'compat') {
@@ -387,6 +515,8 @@ const loadCurrent = () => {
   } else {
     loadStream();
   }
+  // 字幕与视频并行拉取，互不阻塞；拿不到就只是没有字幕入口
+  loadSubtitles(props.currentMediaId);
 };
 
 /** 切换链路：记住当前位置，切完从原处继续 */
@@ -697,6 +827,23 @@ onBeforeUnmount(() => {
 .playback-dialog__mode.is-active {
   background: rgba(255, 255, 255, .16);
   color: #F9FAFB;
+}
+
+/* 字幕下拉的触发器：和链路按钮同一套观感，多一条边框便于识别 */
+.playback-dialog__sub-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  max-width: 132px;
+  border: 1px solid rgba(255, 255, 255, .18);
+  border-radius: 6px;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.playback-dialog__sub-btn:hover {
+  border-color: rgba(255, 255, 255, .32);
 }
 
 .playback-dialog__close {

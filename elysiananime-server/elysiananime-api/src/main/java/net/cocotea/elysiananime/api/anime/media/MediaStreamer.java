@@ -84,6 +84,41 @@ public class MediaStreamer {
     }
 
     /**
+     * 输出文本文件（字幕 vtt 等）：整段写回，不开 Range。
+     * <p>
+     * {@code <track>} 由浏览器直接请求，带的是 cookie，这里同样不依赖拦截器。
+     *
+     * @param path        文件
+     * @param contentType 响应类型
+     * @param ctx         上下文
+     */
+    public void streamText(java.nio.file.Path path, String contentType, Context ctx) throws IOException {
+        try {
+            if (path == null || !Files.isRegularFile(path)) {
+                writeError(ctx, 404, "字幕不存在");
+                return;
+            }
+            byte[] bytes = Files.readAllBytes(path);
+            ctx.status(200);
+            ctx.contentType(contentType);
+            ctx.contentLength(bytes.length);
+            // 同一个 vtt 只要源文件没变就不会变，允许浏览器缓存，减少重复抽取请求
+            ctx.headerSet("Cache-Control", "private, max-age=86400");
+            if ("HEAD".equalsIgnoreCase(ctx.method())) {
+                ctx.outputStream();
+                ctx.contentLength(bytes.length);
+                ctx.close();
+                return;
+            }
+            try (InputStream input = new java.io.ByteArrayInputStream(bytes)) {
+                ctx.output(input);
+            }
+        } finally {
+            markHandled(ctx);
+        }
+    }
+
+    /**
      * 按 Range 输出磁盘上的一个普通文件
      */
     private void writeFile(java.nio.file.Path path, String extension, String fileName, Context ctx) throws IOException {

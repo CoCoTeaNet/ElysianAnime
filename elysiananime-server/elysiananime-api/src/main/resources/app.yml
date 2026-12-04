@@ -75,6 +75,8 @@ elysiananime:
     mirror: ''
     # 兼容链路（转封装 / 转码）产出文件的缓存目录，源文件变化后缓存自动失效
     transcode-home: ./Files/transcode/
+    # 内封字幕抽成 WebVTT 后的缓存目录
+    subtitle-home: ./Files/subtitles/
     # 缓存总量上限（GB），超出后按修改时间从旧到新淘汰
     transcode-max-gb: 20
   qb:

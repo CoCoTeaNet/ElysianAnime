@@ -8,7 +8,9 @@ import net.cocotea.elysiananime.api.anime.media.FfmpegStatus;
 import net.cocotea.elysiananime.api.anime.media.MediaScanStatus;
 import net.cocotea.elysiananime.api.anime.media.MediaScanner;
 import net.cocotea.elysiananime.api.anime.media.MediaStreamer;
+import net.cocotea.elysiananime.api.anime.media.MediaSubtitleService;
 import net.cocotea.elysiananime.api.anime.media.MediaTranscodeService;
+import net.cocotea.elysiananime.api.anime.media.SubtitleTrack;
 import net.cocotea.elysiananime.api.anime.media.TranscodeStatus;
 import net.cocotea.elysiananime.api.anime.model.po.AniMedia;
 import net.cocotea.elysiananime.common.model.ApiResult;
@@ -28,6 +30,7 @@ import org.slf4j.LoggerFactory;
 
 import java.io.IOException;
 import java.math.BigInteger;
+import java.util.List;
 
 /**
  * 媒体接口：扫描与流式播放。
@@ -56,6 +59,9 @@ public class AniMediaController {
 
     @Inject
     private MediaTranscodeService mediaTranscodeService;
+
+    @Inject
+    private MediaSubtitleService mediaSubtitleService;
 
     @Db
     private LightDao lightDao;
@@ -208,6 +214,58 @@ public class AniMediaController {
             return;
         }
         mediaStreamer.streamCache(cached, ctx);
+    }
+
+    /**
+     * 内封字幕轨列表（登录即可）：没有内封字幕返回空数组，不是错误
+     */
+    @Get
+    @Mapping("/{mediaId}/subtitles")
+    public ApiResult<List<SubtitleTrack>> subtitles(@Path("mediaId") BigInteger mediaId) {
+        if (!StpUtil.isLogin()) {
+            return new ApiResult<>(401, null, "未登录");
+        }
+        AniMedia media = loadMedia(mediaId);
+        if (media == null) {
+            return new ApiResult<>(404, null, "资源不存在");
+        }
+        return ApiResult.ok(mediaSubtitleService.list(media));
+    }
+
+    /**
+     * 指定字幕轨的 WebVTT：给 {@code <track src>} 直接请求，鉴权靠 cookie
+     */
+    @Mapping(value = "/{mediaId}/subtitle/{streamIndex}", method = {MethodType.GET, MethodType.HEAD})
+    public void subtitle(@Path("mediaId") BigInteger mediaId, @Path("streamIndex") String streamIndex, Context ctx)
+            throws IOException {
+        try {
+            StpUtil.checkLogin();
+        } catch (Exception e) {
+            mediaStreamer.writeError(ctx, 401, "未登录");
+            return;
+        }
+        AniMedia media = loadMedia(mediaId);
+        if (media == null) {
+            mediaStreamer.writeError(ctx, 404, "资源不存在");
+            return;
+        }
+        int index;
+        try {
+            index = Integer.parseInt(streamIndex);
+        } catch (NumberFormatException e) {
+            mediaStreamer.writeError(ctx, 400, "字幕轨参数错误");
+            return;
+        }
+        try {
+            java.nio.file.Path vtt = mediaSubtitleService.vtt(media, index);
+            mediaStreamer.streamText(vtt, "text/vtt; charset=utf-8", ctx);
+        } catch (BusinessException e) {
+            // 没有这条轨（含图形字幕、抽取失败）统一按不存在处理
+            mediaStreamer.writeError(ctx, 404, e.getErrorMsg());
+        } catch (Exception e) {
+            log.error("字幕输出失败 mediaId={} stream={}", mediaId, index, e);
+            mediaStreamer.writeError(ctx, 500, "字幕抽取失败");
+        }
     }
 
     /**

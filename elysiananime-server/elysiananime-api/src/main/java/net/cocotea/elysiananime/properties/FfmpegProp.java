@@ -55,4 +55,10 @@ public class FfmpegProp {
      */
     @Inject("${elysiananime.ffmpeg.transcode-max-gb:20}")
     private int transcodeMaxGb;
+
+    /**
+     * 内封字幕抽成 WebVTT 后的存放目录；文件很小，不做容量上限
+     */
+    @Inject("${elysiananime.ffmpeg.subtitle-home:./Files/subtitles/}")
+    private String subtitleHome;
 }
