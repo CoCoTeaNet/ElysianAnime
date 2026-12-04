@@ -3,11 +3,14 @@ package net.cocotea.elysiananime.api.anime.controller;
 import cn.dev33.satoken.annotation.SaCheckRole;
 import cn.dev33.satoken.annotation.SaMode;
 import cn.dev33.satoken.stp.StpUtil;
+import net.cocotea.elysiananime.api.anime.media.FfmpegInstaller;
+import net.cocotea.elysiananime.api.anime.media.FfmpegStatus;
 import net.cocotea.elysiananime.api.anime.media.MediaScanStatus;
 import net.cocotea.elysiananime.api.anime.media.MediaScanner;
 import net.cocotea.elysiananime.api.anime.media.MediaStreamer;
 import net.cocotea.elysiananime.api.anime.model.po.AniMedia;
 import net.cocotea.elysiananime.common.model.ApiResult;
+import net.cocotea.elysiananime.common.model.BusinessException;
 import org.noear.solon.annotation.Controller;
 import org.noear.solon.annotation.Get;
 import org.noear.solon.annotation.Inject;
@@ -46,6 +49,9 @@ public class AniMediaController {
     @Inject
     private MediaStreamer mediaStreamer;
 
+    @Inject
+    private FfmpegInstaller ffmpegInstaller;
+
     @Db
     private LightDao lightDao;
 
@@ -78,6 +84,37 @@ public class AniMediaController {
     @Mapping("/scan/status")
     public ApiResult<MediaScanStatus> scanStatus() {
         return ApiResult.ok(mediaScanner.getStatus());
+    }
+
+    /**
+     * ffmpeg 供给状态（登录即可）：没装、下载中、已就绪都从这里读
+     */
+    @Get
+    @Mapping("/tools/ffmpeg")
+    public ApiResult<FfmpegStatus> ffmpegStatus() {
+        if (!StpUtil.isLogin()) {
+            return new ApiResult<>(401, null, "未登录");
+        }
+        return ApiResult.ok(ffmpegInstaller.status());
+    }
+
+    /**
+     * 触发下载 ffmpeg（管理员）：异步执行，进度用上面的状态接口轮询
+     */
+    @Post
+    @Mapping("/tools/ffmpeg")
+    public ApiResult<FfmpegStatus> downloadFfmpeg() {
+        if (!StpUtil.isLogin()) {
+            return new ApiResult<>(401, null, "未登录");
+        }
+        if (!StpUtil.hasRole("role:super:admin") && !StpUtil.hasRole("role:simple:admin")) {
+            return new ApiResult<>(403, null, "没有权限");
+        }
+        try {
+            return ApiResult.ok(ffmpegInstaller.ensureAsync());
+        } catch (BusinessException e) {
+            return new ApiResult<>(500, null, e.getErrorMsg());
+        }
     }
 
     /**

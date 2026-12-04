@@ -61,6 +61,18 @@ elysiananime:
     scan:
       # 媒体扫描间隔，支持 30s / 10m / 1h
       interval: 15m
+  # ffmpeg：不随镜像分发，首次使用字幕抽取时由应用自行下载静态构建
+  ffmpeg:
+    # 关闭后不提供字幕抽取，也不会发起任何下载
+    enabled: true
+    # 手动指定 ffmpeg 所在目录（或 ffmpeg 可执行文件本身），留空则用下面的 home
+    path: ''
+    # 自动下载与解压的存放目录
+    home: ./Files/tools/ffmpeg/
+    # 下载源：BtbN 的静态构建，Windows / Linux / arm64 均有
+    download-base: https://github.com/BtbN/FFmpeg-Builds/releases/download/latest
+    # GitHub 直连不畅时填镜像前缀（会作为第二个候选地址），例如 https://ghfast.top/
+    mirror: ''
   qb:
     # 这三项一般默认，可以不用配置
     ok: Ok.
