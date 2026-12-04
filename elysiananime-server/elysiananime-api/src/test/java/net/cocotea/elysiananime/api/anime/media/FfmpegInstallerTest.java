@@ -5,11 +5,13 @@ import net.cocotea.elysiananime.properties.FfmpegProp;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
+import java.io.File;
 import java.io.IOException;
 import java.lang.reflect.Field;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.attribute.PosixFilePermissions;
 import java.util.List;
 import java.util.Optional;
 import java.util.zip.ZipEntry;
@@ -20,6 +22,7 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 /**
  * ffmpeg 供给层：平台映射、zip 解压筛选、路径探测
@@ -109,6 +112,9 @@ class FfmpegInstallerTest {
 
     @Test
     void require_failsWithActionableMessageWhenMissing(@TempDir Path dir) throws Exception {
+        // 本机 PATH 里已有 ffmpeg 时 peek() 会直接命中，缺失分支无从触发
+        boolean windows = System.getProperty("os.name", "").toLowerCase().contains("win");
+        assumeTrue(FfmpegInstaller.findOnPath(windows ? "ffmpeg.exe" : "ffmpeg") == null);
         FfmpegInstaller installer = installer(newProp("", dir.resolve("empty")));
         BusinessException error = assertThrows(BusinessException.class, installer::require);
         assertTrue(error.getErrorMsg().contains("下载"));
@@ -122,6 +128,37 @@ class FfmpegInstallerTest {
         BusinessException error = assertThrows(BusinessException.class, installer::require);
         assertTrue(error.getErrorMsg().contains("未启用"));
         assertTrue(installer.peek().isEmpty());
+    }
+
+    @Test
+    void peek_fallsBackToSystemPath(@TempDir Path dir) throws Exception {
+        boolean windows = System.getProperty("os.name", "").toLowerCase().contains("win");
+        assumeTrue(FfmpegInstaller.findOnPath(windows ? "ffmpeg.exe" : "ffmpeg") != null,
+                "本机 PATH 里没有 ffmpeg，跳过 PATH 兜底断言");
+
+        FfmpegInstaller installer = installer(newProp("", dir.resolve("empty")));
+
+        Optional<FfmpegTools> tools = installer.peek();
+        assertTrue(tools.isPresent());
+        // 不是配置目录下的那份，而是 PATH 里找到的系统 ffmpeg
+        assertFalse(tools.get().ffmpeg().startsWith(dir));
+    }
+
+    @Test
+    void findOnPath_picksFirstExecutableMatch(@TempDir Path dir) throws IOException {
+        boolean windows = System.getProperty("os.name", "").toLowerCase().contains("win");
+        String name = windows ? "ffmpeg.exe" : "ffmpeg";
+        Path bin = Files.createDirectories(dir.resolve("bin"));
+        Path empty = Files.createDirectories(dir.resolve("empty"));
+        Path executable = Files.writeString(bin.resolve(name), "x");
+        markExecutable(executable);
+
+        // 前面的空目录要能跳过，继续找到后面的有效目录
+        String pathEnv = empty + File.pathSeparator + bin;
+        assertEquals(executable, FfmpegInstaller.findOnPath(name, pathEnv));
+        assertNull(FfmpegInstaller.findOnPath(name, empty.toString()));
+        assertNull(FfmpegInstaller.findOnPath(name, null));
+        assertNull(FfmpegInstaller.findOnPath(name, ""));
     }
 
     @Test
@@ -173,6 +210,14 @@ class FfmpegInstallerTest {
         field.setAccessible(true);
         field.set(installer, prop);
         return installer;
+    }
+
+    private static void markExecutable(Path file) throws IOException {
+        try {
+            Files.setPosixFilePermissions(file, PosixFilePermissions.fromString("rwxr-xr-x"));
+        } catch (UnsupportedOperationException ignored) {
+            // Windows 按扩展名判断可执行，不用设权限
+        }
     }
 
     private static void put(ZipOutputStream out, String name, String content) throws IOException {

@@ -5,7 +5,13 @@
 # ============================================
 FROM docker.1ms.run/library/eclipse-temurin:21-jre-alpine
 
-RUN apk add --no-cache curl
+# ffmpeg 用于内封字幕抽取与兼容链路（转封装/转码）。
+# 装在 PATH 里即可，后端 FfmpegInstaller 找不到配置目录下的静态构建时会直接用系统的，
+# 部署完就是「已就绪」，不必再在界面里下载 100MB 静态包。
+# 不想要这部分体积时，改用 --build-arg WITH_FFMPEG=false。
+ARG WITH_FFMPEG=true
+RUN apk add --no-cache curl \
+    && if [ "$WITH_FFMPEG" = "true" ]; then apk add --no-cache ffmpeg; fi
 
 ENV TZ=Asia/Shanghai
 WORKDIR /app

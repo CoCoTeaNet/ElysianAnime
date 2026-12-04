@@ -13,6 +13,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.io.BufferedOutputStream;
+import java.io.File;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
@@ -20,6 +21,7 @@ import java.net.URI;
 import java.net.URISyntaxException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.nio.file.InvalidPathException;
 import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.nio.file.StandardCopyOption;
@@ -37,11 +39,12 @@ import java.util.zip.ZipEntry;
 import java.util.zip.ZipFile;
 
 /**
- * ffmpeg 供给层：镜像里不打包 ffmpeg，首次需要时下载静态构建并缓存到磁盘。
+ * ffmpeg 供给层：优先用配置目录下的静态构建，其次用系统 PATH 里的 ffmpeg，都没有才下载。
  * <p>
- * 之所以下载而不是 {@code apk add}：官方镜像基于 alpine JRE，装 ffmpeg 会让镜像多出上百 MB，
- * 而且并不是每个用户都用得上字幕抽取。下载到 {@code elysiananime.ffmpeg.home} 后只解压一次，
- * 之后 {@link #peek()} 直接命中，不产生任何网络请求。
+ * 查找顺序见 {@link #peek()}：{@code elysiananime.ffmpeg.path} → {@code ffmpeg.home/bin} → 系统 PATH。
+ * 镜像里装了 ffmpeg 包时直接命中 PATH，部署后就是「已就绪」，不用再下 100MB；
+ * 没装的环境（比如 Windows 本地跑）首次需要时下载静态构建并缓存到
+ * {@code elysiananime.ffmpeg.home}，只解压一次，之后不产生任何网络请求。
  * <p>
  * 下载在单线程池里跑，状态由 {@link #status()} 暴露，前端轮询拿进度；失败不抛到调用方，
  * 而是写进 message，避免一次网络抖动把播放链路带崩。
@@ -136,10 +139,20 @@ public class FfmpegInstaller {
             ffprobe = binDir.resolve(executableName("ffprobe", windows));
         }
         if (!Files.isRegularFile(ffmpeg)) {
-            return Optional.empty();
+            // 配置目录下没有时退到系统 PATH：Dockerfile 里 apk add ffmpeg 就走这条路，
+            // 宿主机用包管理器装过也一样，省掉一次上百 MB 的下载
+            Path onPath = findOnPath(executableName("ffmpeg", windows));
+            if (onPath == null) {
+                return Optional.empty();
+            }
+            ffmpeg = onPath;
+            Path siblingProbe = onPath.resolveSibling(executableName("ffprobe", windows));
+            ffprobe = Files.isRegularFile(siblingProbe)
+                    ? siblingProbe
+                    : findOnPath(executableName("ffprobe", windows));
         }
         // ffprobe 缺失时仍然可用：抽字幕只需要 ffmpeg，probe 是可选增强
-        FfmpegTools tools = new FfmpegTools(ffmpeg, Files.isRegularFile(ffprobe) ? ffprobe : null, null);
+        FfmpegTools tools = new FfmpegTools(ffmpeg, ffprobe != null && Files.isRegularFile(ffprobe) ? ffprobe : null, null);
         cachedTools = tools;
         return Optional.of(tools);
     }
@@ -470,6 +483,36 @@ public class FfmpegInstaller {
         } catch (UnsupportedOperationException ignored) {
             // Windows / 非 posix 文件系统直接跳过
         }
+    }
+
+    /**
+     * 在系统 PATH 里找可执行文件；找不到返回 null
+     */
+    static Path findOnPath(String executable) {
+        return findOnPath(executable, System.getenv("PATH"));
+    }
+
+    /**
+     * 在给定的 PATH 字符串里找可执行文件，抽出来便于单测
+     */
+    static Path findOnPath(String executable, String pathEnv) {
+        if (StrUtil.isBlank(pathEnv)) {
+            return null;
+        }
+        for (String dir : pathEnv.split(File.pathSeparator)) {
+            if (StrUtil.isBlank(dir)) {
+                continue;
+            }
+            try {
+                Path candidate = Paths.get(dir.trim(), executable);
+                if (Files.isRegularFile(candidate) && Files.isExecutable(candidate)) {
+                    return candidate;
+                }
+            } catch (InvalidPathException ignored) {
+                // PATH 里混了非法路径，跳过继续找
+            }
+        }
+        return null;
     }
 
     /**
