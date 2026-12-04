@@ -10,6 +10,7 @@ import java.lang.reflect.Field;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.List;
 import java.util.Optional;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipOutputStream;
@@ -121,6 +122,39 @@ class FfmpegInstallerTest {
         BusinessException error = assertThrows(BusinessException.class, installer::require);
         assertTrue(error.getErrorMsg().contains("未启用"));
         assertTrue(installer.peek().isEmpty());
+    }
+
+    @Test
+    void normalizeUrl_acceptsHttpAndHttps() throws Exception {
+        assertEquals("https://example.com/ffmpeg.zip", FfmpegInstaller.normalizeUrl("  https://example.com/ffmpeg.zip "));
+        assertEquals("http://example.com/ffmpeg.zip", FfmpegInstaller.normalizeUrl("http://example.com/ffmpeg.zip"));
+        assertNull(FfmpegInstaller.normalizeUrl(""));
+        assertNull(FfmpegInstaller.normalizeUrl(null));
+    }
+
+    @Test
+    void normalizeUrl_rejectsNonHttpSchemes() {
+        assertThrows(BusinessException.class, () -> FfmpegInstaller.normalizeUrl("file:///etc/passwd"));
+        assertThrows(BusinessException.class, () -> FfmpegInstaller.normalizeUrl("ftp://example.com/a.zip"));
+        assertThrows(BusinessException.class, () -> FfmpegInstaller.normalizeUrl("/tmp/a.zip"));
+        assertThrows(BusinessException.class, () -> FfmpegInstaller.normalizeUrl("https:///a.zip"));
+    }
+
+    @Test
+    void candidateUrls_prefersCustomAddressAndSkipsFallback() {
+        List<String> urls = FfmpegInstaller.candidateUrls(
+                "ffmpeg.zip", "https://example.com/latest", "https://mirror.example.com", "https://cdn.example.com/ffmpeg.zip");
+        assertEquals(List.of("https://cdn.example.com/ffmpeg.zip"), urls);
+    }
+
+    @Test
+    void candidateUrls_usesBaseThenMirror() {
+        List<String> urls = FfmpegInstaller.candidateUrls(
+                "ffmpeg.zip", "https://example.com/latest/", "https://mirror.example.com", "");
+        // mirror 会拼在 base 前面，形成 ghfast 这类加速前缀
+        assertEquals(List.of(
+                "https://example.com/latest/ffmpeg.zip",
+                "https://mirror.example.com/https://example.com/latest/ffmpeg.zip"), urls);
     }
 
     private static FfmpegProp newProp(String manualPath, Path home) {

@@ -60,6 +60,11 @@ public class FfmpegStatus implements Serializable {
     private long downloadedBytes;
 
     /**
+     * 当前（或最近一次）下载使用的完整地址，便于前端确认换源是否生效
+     */
+    private String downloadUrl;
+
+    /**
      * 状态说明，失败时是失败原因
      */
     private String message;

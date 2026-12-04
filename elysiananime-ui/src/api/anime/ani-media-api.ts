@@ -7,6 +7,41 @@ export function scanOpus(opusId: string) {
     return request(`anime/media/scan/${opusId}`, {}, post);
 }
 
+/** ffmpeg 供给状态：内封字幕与兼容播放都依赖它 */
+export interface FfmpegStatus {
+    /** 配置里是否启用（elysiananime.ffmpeg.enabled） */
+    enabled: boolean;
+    /** 正在下载 / 安装 */
+    running: boolean;
+    /** 已有可执行的 ffmpeg */
+    ready: boolean;
+    version?: string;
+    /** ffmpeg 可执行文件路径 */
+    path?: string;
+    /** windows-x64 / linux-x64 / linux-arm64 … */
+    platform?: string;
+    totalBytes: number;
+    downloadedBytes: number;
+    /** 当前（或最近一次）下载地址 */
+    downloadUrl?: string;
+    /** 状态说明，失败时是失败原因 */
+    message?: string;
+}
+
+/** 查询 ffmpeg 状态；下载进度也走这个接口轮询 */
+export function ffmpegStatus() {
+    return request('anime/media/tools/ffmpeg', {}, get);
+}
+
+/**
+ * 触发下载并安装 ffmpeg（管理员）
+ * @param url 自定义 zip 地址，留空用服务端配置的默认源
+ */
+export function installFfmpeg(url?: string) {
+    const query = url ? `?url=${encodeURIComponent(url)}` : '';
+    return request(`anime/media/tools/ffmpeg${query}`, {}, post);
+}
+
 /**
  * 触发全量扫描
  */

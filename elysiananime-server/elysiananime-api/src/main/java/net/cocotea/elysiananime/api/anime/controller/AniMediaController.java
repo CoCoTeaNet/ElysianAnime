@@ -19,6 +19,7 @@ import org.noear.solon.annotation.Controller;
 import org.noear.solon.annotation.Get;
 import org.noear.solon.annotation.Inject;
 import org.noear.solon.annotation.Mapping;
+import org.noear.solon.annotation.Param;
 import org.noear.solon.annotation.Path;
 import org.noear.solon.annotation.Post;
 import org.noear.solon.core.handle.Context;
@@ -110,11 +111,14 @@ public class AniMediaController {
     }
 
     /**
-     * 触发下载 ffmpeg（管理员）：异步执行，进度用上面的状态接口轮询
+     * 触发下载 ffmpeg（管理员）：异步执行，进度用上面的状态接口轮询。
+     * <p>
+     * {@code url} 为空时用配置里的 download-base / mirror；传了就用传入地址，
+     * 方便在拉不动 GitHub 的机器上换镜像（例如加速前缀）。
      */
     @Post
     @Mapping("/tools/ffmpeg")
-    public ApiResult<FfmpegStatus> downloadFfmpeg() {
+    public ApiResult<FfmpegStatus> downloadFfmpeg(@Param(value = "url", required = false) String url) {
         if (!StpUtil.isLogin()) {
             return new ApiResult<>(401, null, "未登录");
         }
@@ -122,7 +126,7 @@ public class AniMediaController {
             return new ApiResult<>(403, null, "没有权限");
         }
         try {
-            return ApiResult.ok(ffmpegInstaller.ensureAsync());
+            return ApiResult.ok(ffmpegInstaller.ensureAsync(url));
         } catch (BusinessException e) {
             return new ApiResult<>(500, null, e.getErrorMsg());
         }

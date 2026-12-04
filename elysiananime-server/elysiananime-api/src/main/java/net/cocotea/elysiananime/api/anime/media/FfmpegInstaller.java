@@ -16,6 +16,8 @@ import java.io.BufferedOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.net.URI;
+import java.net.URISyntaxException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -91,6 +93,12 @@ public class FfmpegInstaller {
      * 已就绪的工具缓存，避免每个请求都去 stat / 起进程
      */
     private volatile FfmpegTools cachedTools;
+
+    /**
+     * 本次下载使用的自定义地址；null 表示走配置里的 download-base / mirror。
+     * 每次触发下载都会重新赋值，避免上一次的自定义地址残留。
+     */
+    private volatile String overrideUrl;
 
     @Destroy
     public void destroy() {
@@ -172,6 +180,7 @@ public class FfmpegInstaller {
                     .setRunning(false)
                     .setReady(false)
                     .setPlatform(platformId())
+                    .setDownloadUrl(current.getDownloadUrl())
                     .setMessage("尚未下载");
         }
         FfmpegTools ready = tools.get();
@@ -190,6 +199,7 @@ public class FfmpegInstaller {
                 .setVersion(version)
                 .setPath(ready.ffmpeg().toString())
                 .setPlatform(platformId())
+                .setDownloadUrl(current.getDownloadUrl())
                 .setMessage("已就绪");
     }
 
@@ -197,9 +207,20 @@ public class FfmpegInstaller {
      * 异步下载并安装；正在下载或已就绪时直接返回当前状态
      */
     public synchronized FfmpegStatus ensureAsync() throws BusinessException {
+        return ensureAsync(null);
+    }
+
+    /**
+     * 异步下载并安装，可指定下载地址。
+     *
+     * @param customUrl 自定义 zip 地址；为空则用配置里的 download-base / mirror。
+     *                  只接受 http(s)，避免被写成 file:// 或本地路径
+     */
+    public synchronized FfmpegStatus ensureAsync(String customUrl) throws BusinessException {
         if (!ffmpegProp.isEnabled()) {
             throw new BusinessException("字幕抽取功能未启用");
         }
+        String normalized = normalizeUrl(customUrl);
         if (peek().isPresent()) {
             return status();
         }
@@ -210,11 +231,15 @@ public class FfmpegInstaller {
         if (!running.compareAndSet(false, true)) {
             return status();
         }
+        // 每次触发都覆盖：这次不传 url 就该回到配置里的默认地址
+        this.overrideUrl = normalized;
+        String asset = assetName(platform);
         status = new FfmpegStatus()
                 .setEnabled(true)
                 .setRunning(true)
                 .setReady(false)
                 .setPlatform(platform)
+                .setDownloadUrl(firstCandidate(asset))
                 .setMessage("开始下载");
         try {
             worker.execute(this::install);
@@ -285,7 +310,7 @@ public class FfmpegInstaller {
         for (String url : urls) {
             try {
                 log.info("开始下载 ffmpeg: {}", url);
-                status.setMessage("下载中").setDownloadedBytes(0).setTotalBytes(0);
+                status.setMessage("下载中").setDownloadUrl(url).setDownloadedBytes(0).setTotalBytes(0);
                 fetch(url, target);
                 if (Files.size(target) < MIN_ARCHIVE_BYTES) {
                     throw new IOException("下载内容仅 " + Files.size(target) + " 字节，疑似不是压缩包");
@@ -305,16 +330,61 @@ public class FfmpegInstaller {
     }
 
     private List<String> candidateUrls(String asset) {
-        String base = StrUtil.removeSuffix(StrUtil.blankToDefault(ffmpegProp.getDownloadBase(), "").trim(), "/");
+        return candidateUrls(asset, ffmpegProp.getDownloadBase(), ffmpegProp.getMirror(), overrideUrl);
+    }
+
+    /**
+     * 候选下载地址：手动地址优先且不做回退；否则按 download-base → mirror 顺序
+     */
+    static List<String> candidateUrls(String asset, String downloadBase, String mirror, String custom) {
+        // 手动指定地址时只认它：用户明确要换源，再回退到拉不动的默认源没有意义
+        if (StrUtil.isNotBlank(custom)) {
+            return List.of(custom.trim());
+        }
         List<String> urls = new ArrayList<>(2);
+        String base = StrUtil.removeSuffix(StrUtil.blankToDefault(downloadBase, "").trim(), "/");
         if (StrUtil.isNotBlank(base)) {
             urls.add(base + "/" + asset);
         }
-        String mirror = StrUtil.removeSuffix(StrUtil.blankToDefault(ffmpegProp.getMirror(), "").trim(), "/");
-        if (StrUtil.isNotBlank(mirror) && StrUtil.isNotBlank(base) && !mirror.equals(base)) {
-            urls.add(mirror + "/" + base + "/" + asset);
+        String mirrorBase = StrUtil.removeSuffix(StrUtil.blankToDefault(mirror, "").trim(), "/");
+        if (StrUtil.isNotBlank(mirrorBase) && StrUtil.isNotBlank(base) && !mirrorBase.equals(base)) {
+            urls.add(mirrorBase + "/" + base + "/" + asset);
         }
         return urls;
+    }
+
+    /**
+     * 第一个候选地址，仅用于把「正在下载哪个地址」显示到前端
+     */
+    private String firstCandidate(String asset) {
+        List<String> urls = candidateUrls(asset);
+        return urls.isEmpty() ? null : urls.get(0);
+    }
+
+    /**
+     * 校验自定义下载地址：只允许 http/https，且必须有主机名
+     */
+    static String normalizeUrl(String raw) throws BusinessException {
+        if (StrUtil.isBlank(raw)) {
+            return null;
+        }
+        String url = raw.trim();
+        if (url.length() > 2048) {
+            throw new BusinessException("下载地址过长");
+        }
+        try {
+            URI uri = new URI(url);
+            String scheme = uri.getScheme();
+            if (scheme == null || (!"http".equalsIgnoreCase(scheme) && !"https".equalsIgnoreCase(scheme))) {
+                throw new BusinessException("下载地址必须以 http:// 或 https:// 开头");
+            }
+            if (StrUtil.isBlank(uri.getHost())) {
+                throw new BusinessException("下载地址缺少主机名");
+            }
+            return url;
+        } catch (URISyntaxException e) {
+            throw new BusinessException("下载地址格式不正确");
+        }
     }
 
     /**

@@ -38,6 +38,11 @@
         </el-form>
       </el-card>
     </div>
+
+    <!-- 构建签名：确认登录的是哪个版本，避免部署后还在跑旧前端 -->
+    <div class="a-login-footer">
+      <build-badge light/>
+    </div>
   </el-row>
 </template>
 
@@ -51,6 +56,7 @@ import {useRouter, useRoute} from "vue-router";
 import 'element-plus/theme-chalk/display.css'
 import {ApiResultEnum} from "@/api/ApiResultEnum";
 import {setUserInfo, useStore} from "@/store";
+import BuildBadge from "@/components/common/BuildBadge.vue";
 
 const store = useStore();
 

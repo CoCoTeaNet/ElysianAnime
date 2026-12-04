@@ -55,3 +55,11 @@
         width: 90%;
     }
 }
+
+/* 右下角构建签名 */
+.a-login-footer {
+    position: absolute;
+    right: 20px;
+    bottom: 16px;
+    z-index: 1;
+}
