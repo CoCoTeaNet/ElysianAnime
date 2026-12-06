@@ -11,6 +11,7 @@ import cn.hutool.core.util.ObjUtil;
 import cn.hutool.core.util.ReUtil;
 import cn.hutool.core.util.StrUtil;
 import cn.hutool.core.util.XmlUtil;
+import cn.hutool.http.HttpRequest;
 import cn.hutool.http.HttpUtil;
 import com.alibaba.fastjson2.JSONArray;
 import com.alibaba.fastjson2.JSONObject;
@@ -32,6 +33,7 @@ import net.cocotea.elysiananime.common.enums.RssStatusEnum;
 import net.cocotea.elysiananime.common.model.BusinessException;
 import net.cocotea.elysiananime.common.service.RedisService;
 import net.cocotea.elysiananime.properties.DefaultProp;
+import net.cocotea.elysiananime.properties.ProxyProp;
 import net.cocotea.elysiananime.properties.QbittorrentProp;
 import net.cocotea.elysiananime.util.QbApiUtils;
 import net.cocotea.elysiananime.util.ResUtils;
@@ -88,6 +90,9 @@ public class MiKanRss {
 
     @Inject
     private DefaultProp defaultProp;
+
+    @Inject
+    private ProxyProp proxyProp;
 
     @Inject
     private QbApiUtils qbApiUtils;
@@ -409,6 +414,23 @@ public class MiKanRss {
     }
 
     /**
+     * 拉取蜜柑的页面或 RSS。
+     * <p>
+     * 蜜柑主域名已迁到 mikanani.me（mikanime.tv 会 302 过去），该域名在国内直连会被限速：
+     * 实测 RSS 要 12 秒以上、番剧页直接超时；走代理 1~3 秒就能返回。
+     * 所以这里与 {@code BangumiClient} 保持一致，配置了代理就走代理。
+     */
+    private String httpGet(String url) {
+        HttpRequest request = HttpUtil.createGet(url)
+                .setFollowRedirects(true)
+                .timeout(RSS_HTTP_TIMEOUT_MS);
+        if ("true".equalsIgnoreCase(StrUtil.blankToDefault(proxyProp.getEnable(), "false"))) {
+            request.setProxy(proxyProp.getProxy());
+        }
+        return request.execute().body();
+    }
+
+    /**
      * 拉取 RSS 内容，网络异常统一转成业务异常，避免前端只看到“系统异常”
      */
     private String fetchRssContent(String rssUrl) throws BusinessException {
@@ -417,7 +439,7 @@ public class MiKanRss {
         }
         String result;
         try {
-            result = HttpUtil.get(rssUrl, RSS_HTTP_TIMEOUT_MS);
+            result = httpGet(rssUrl);
         } catch (Exception e) {
             log.warn("请求RSS地址失败，url={}, error={}", rssUrl, e.getMessage());
             throw new BusinessException("RSS 地址访问失败，请检查链接或网络");
@@ -581,7 +603,7 @@ public class MiKanRss {
         String pageUrl = "https://" + host + "/Home/Bangumi/" + bangumiId;
         String html;
         try {
-            html = HttpUtil.get(pageUrl, RSS_HTTP_TIMEOUT_MS);
+            html = httpGet(pageUrl);
         } catch (Exception e) {
             log.warn("quickPrepare >>> 请求蜜柑番剧页面失败，改用 RSS 标题创建番剧, url={}, error={}", pageUrl, e.getMessage());
             return null;
