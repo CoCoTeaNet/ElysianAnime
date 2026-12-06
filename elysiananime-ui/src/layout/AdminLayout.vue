@@ -1,35 +1,48 @@
 <template>
-  <el-container style="height: 100vh;">
-    <el-header class="layout-box-shadow"><admin-header /></el-header>
+  <div class="app-wrapper">
+    <admin-header/>
 
-    <el-container class="main-container">
-      <el-aside width="300" class="aside">
-        <NavMenu style="height: 100%;overflow: auto" />
+    <div class="app-body">
+      <el-aside :width="asideWidth" class="app-sidebar">
+        <nav-menu class="app-sidebar__menu"/>
       </el-aside>
 
-      <el-main>
-        <router-view v-slot="{ Component }">
-          <transition :name="`slide-fade`" :mode="`out-in`">
-            <keep-alive :include="keepAliveNames">
-              <component :is="Component" />
-            </keep-alive>
-          </transition>
-        </router-view>
-      </el-main>
-    </el-container>
-
-  </el-container>
+      <div class="app-content">
+        <admin-tab/>
+        <el-main class="app-main">
+          <router-view v-slot="{ Component }">
+            <transition name="page-fade" mode="out-in">
+              <keep-alive :include="keepAliveNames">
+                <component :is="Component" :key="viewKey"/>
+              </keep-alive>
+            </transition>
+          </router-view>
+        </el-main>
+      </div>
+    </div>
+  </div>
 </template>
 
 <script setup lang="ts">
+import {computed} from "vue";
+import {useRoute} from "vue-router";
 import NavMenu from "./modules/NavMenu.vue";
 import AdminHeader from "./modules/AdminHeader.vue";
-import { useStore } from "@/store";
-import { computed } from "vue";
-import { useRoute } from "vue-router";
+import AdminTab from "./modules/AdminTab.vue";
+import {useStore} from "@/store";
 
 const store = useStore();
 const route = useRoute();
+
+/** 侧边栏宽度：折叠时 64px（Element Plus 折叠菜单的标准宽度） */
+const asideWidth = computed(() => store.state.isCollapseMenu ? '64px' : '220px');
+
+/**
+ * 页面 key：路径 + 刷新计数。
+ * 只用 path 不用 fullPath，避免切换集数（query 变化）时整页重建播放器；
+ * 刷新计数变化则会重建当前页。
+ */
+const viewKey = computed(() => `${route.path}#${store.state.refreshKey}`);
 
 // 生产构建下异步组件名不能只靠文件名推断，每个路由组件必须 defineOptions({name})
 const keepAliveNames = computed(() =>
@@ -39,38 +52,66 @@ const keepAliveNames = computed(() =>
 );
 </script>
 
-<!--私有样式-->
 <style scoped>
-/* 可以设置不同的进入和离开动画 */
-/* 设置持续时间和动画函数 */
-.slide-fade-enter-active {
-  transition: all .6s ease;
+.app-wrapper {
+  display: flex;
+  flex-direction: column;
+  height: 100vh;
+  overflow: hidden;
+  background: var(--ea-bg, #F6F7FB);
 }
 
-.slide-fade-leave-active {
-  transition: all .3s cubic-bezier(0.42, 0, 0.58, 1);
+.app-body {
+  flex: 1;
+  display: flex;
+  min-height: 0;
 }
 
-.slide-fade-enter,
-.slide-fade-leave-to {
-  transform: translateX(74px);
-  opacity: 0;
-}
-</style>
-
-<style>
-.layout-box-shadow {
-  box-shadow: var(--el-box-shadow-lighter);
-  background-color: var(--el-menu-bg-color);
-}
-
-.main-container {
+/* 宽度过渡放在容器上，菜单宽度跟随 100%，避免 el-menu 自身折叠动画与容器不同步造成的抖动 */
+.app-sidebar {
   height: 100%;
+  overflow: hidden;
+  border-right: 1px solid var(--ea-border, #EDEFF5);
+  background: var(--el-menu-bg-color, #fff);
+  transition: width .28s cubic-bezier(.4, 0, .2, 1);
+  will-change: width;
+}
+
+.app-sidebar__menu {
+  height: 100%;
+  overflow-x: hidden;
+  overflow-y: auto;
+}
+
+.app-content {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.app-main {
+  flex: 1;
+  min-height: 0;
+  padding: 16px 20px;
   overflow: auto;
 }
 
-.aside {
-  margin-top: 1em;
-  box-shadow: var(--el-box-shadow-lighter);
+/* 页面切换：轻量上浮淡入，比原来的横向位移更克制 */
+.page-fade-enter-active {
+  transition: opacity .22s ease, transform .22s ease;
+}
+
+.page-fade-leave-active {
+  transition: opacity .14s ease;
+}
+
+.page-fade-enter-from {
+  opacity: 0;
+  transform: translateY(8px);
+}
+
+.page-fade-leave-to {
+  opacity: 0;
 }
 </style>

@@ -1,56 +1,47 @@
 <template>
-  <el-row align="middle">
-    <!-- 折叠菜单按钮 -->
-    <el-col :span="2">
-      <el-button link @click="setCollapseMenu" style="color: #303133">
-        <template #icon>
-          <el-icon class="mouse-over right-item" :size="20">
-            <expand v-if="store.state.isCollapseMenu"/>
-            <fold v-else/>
-          </el-icon>
-        </template>
-      </el-button>
-    </el-col>
-    <!-- 面包屑 -->
-    <el-col :span="22">
-      <el-breadcrumb separator="/">
-        <el-breadcrumb-item v-for="item in itemList" :to="{ path: item.href }">
-          {{ item.text }}
-        </el-breadcrumb-item>
-      </el-breadcrumb>
-    </el-col>
-  </el-row>
+  <el-breadcrumb class="app-breadcrumb" separator="/">
+    <el-breadcrumb-item
+        v-for="(item, index) in items"
+        :key="item.path"
+        :to="index < items.length - 1 ? {path: item.path} : undefined">
+      {{ item.title }}
+    </el-breadcrumb-item>
+  </el-breadcrumb>
 </template>
 
 <script setup lang="ts">
-import {onMounted, ref, watch} from "vue";
-import {RouteLocationMatched, useRoute} from "vue-router";
-import {Expand, Fold} from '@element-plus/icons-vue';
-import {useStore, setCollapseMenu} from "@/store";
+import {computed} from "vue";
+import {useRoute} from "vue-router";
 
 const route = useRoute();
-const store = useStore();
-
-const itemList = ref<RouteLocationMatched[]>([]);
-
-watch(() => route.path, (v: any) => {
-  getRouterMatch(route.matched);
-});
-
-onMounted(() => {
-  getRouterMatch(route.matched);
-});
 
 /**
- * 获取路由导航地址
+ * 只取带标题的匹配路由，并跳过布局根（/admin 的「后台管理」），
+ * 避免面包屑第一层永远是同一个无信息量的词。
  */
-const getRouterMatch = (list: any[]) => {
-  let items: any[] = []
-  list.forEach((item, index) => {
-    items.push({text: item.meta.title, disabled: index === list.length - 1, href: item.path});
-  });
-  itemList.value = items;
-}
+const items = computed(() =>
+    route.matched
+        .filter((item, index) => index > 0 && !!item.meta?.title)
+        .map(item => ({path: item.path, title: String(item.meta.title)}))
+);
 </script>
 
-<style scoped></style>
+<style scoped>
+.app-breadcrumb {
+  font-size: 13px;
+}
+
+.app-breadcrumb :deep(.el-breadcrumb__inner) {
+  color: var(--ea-text-2, #6B7280);
+  font-weight: 400;
+}
+
+.app-breadcrumb :deep(.el-breadcrumb__inner.is-link:hover) {
+  color: var(--el-color-primary);
+}
+
+.app-breadcrumb :deep(.el-breadcrumb__item:last-child .el-breadcrumb__inner) {
+  color: var(--ea-text-1, #1F2329);
+  font-weight: 500;
+}
+</style>

@@ -11,7 +11,9 @@ export interface State {
     isCollapseMenu: boolean,
     tabItems: TabItem[],
     // 是否胖屏显示
-    isFullScreen: boolean
+    isFullScreen: boolean,
+    // 当前页面刷新计数：变化时 AdminLayout 会重建 router-view，实现「刷新当前页」
+    refreshKey: number
 }
 
 export const key: InjectionKey<Store<State>> = Symbol()
@@ -30,7 +32,8 @@ export const store = createStore<State>({
         },
         isCollapseMenu: false,
         tabItems: [],
-        isFullScreen: getFullScreen()
+        isFullScreen: getFullScreen(),
+        refreshKey: 0
     }
 })
 
@@ -39,42 +42,95 @@ export function useStore() {
     return baseUseStore(key)
 }
 
-export function removeTabItem(id: string) {
-    let arr: TabItem[] = [];
-    store.state.tabItems.forEach((item: TabItem) => {
-        if (item.id != id) arr.push(item);
-    });
-    store.state.tabItems = arr;
-    // 激活最后一项
-    if (arr.length > 0) {
-        let activeTab = arr[arr.length - 1];
-        activeTab.isActive = true;
-        router.push({path: activeTab.url ? activeTab.url : ''}).then(r => console.log(r));
-    } else {
-        initTabItems();
+/** 首页标签常驻，不可关闭 */
+export const HOME_TAB_URL = '/admin/home';
+
+const homeTab = (): TabItem => ({
+    name: '首页',
+    id: md5(HOME_TAB_URL),
+    isActive: false,
+    url: HOME_TAB_URL
+});
+
+/** 保证首页标签始终存在 */
+function withHomeTab(list: TabItem[]): TabItem[] {
+    if (!list.some(item => item.url === HOME_TAB_URL)) {
+        list.unshift(homeTab());
     }
+    return list;
+}
+
+/**
+ * 关闭标签。
+ * 只有关掉的是当前页才跳转，并且优先落到右邻居，没有右邻居再取左邻居——
+ * 关掉一个后台标签却被弹去别处，是旧实现的体验问题。
+ */
+export function removeTabItem(id: string) {
+    const list = store.state.tabItems;
+    const index = list.findIndex(item => item.id === id);
+    if (index < 0) return;
+
+    const target = list[index];
+    if (target.url === HOME_TAB_URL) return;
+
+    list.splice(index, 1);
+    if (list.length === 0) {
+        initTabItems();
+        return;
+    }
+    if (!target.isActive) return;
+
+    const next = list[index] || list[index - 1];
+    if (!next) return;
+    list.forEach(item => item.isActive = item.id === next.id);
+    router.push({path: next.url || HOME_TAB_URL}).catch(() => undefined);
 }
 
 export function addTabItem(tab: TabItem) {
+    if (!tab.url) return;
     tab.id = md5(tab.url);
-    if (store.state.tabItems.length === 0) {
-        store.state.tabItems.push(tab);
-    } else {
-        let existFlag = false;
-        store.state.tabItems.forEach((item: TabItem) => {
-            if (item.id == tab.id) {
-                existFlag = true;
-            }
-        });
-        if (!existFlag) {
-            store.state.tabItems.forEach((item: TabItem) => item.isActive = false);
-            store.state.tabItems.push(tab);
-        } else {
-            store.state.tabItems.forEach((item: TabItem) => {
-                item.isActive = item.id === tab.id;
-            });
-        }
+    const list = store.state.tabItems;
+    const exist = list.find(item => item.id === tab.id);
+    if (exist) {
+        // 同一路由重复进入时只更新标题与选中态，不新增标签
+        if (tab.name) exist.name = tab.name;
+        list.forEach(item => item.isActive = item.id === tab.id);
+        return;
     }
+    list.forEach(item => item.isActive = false);
+    tab.isActive = true;
+    list.push(tab);
+}
+
+/**
+ * 关闭除指定标签以外的全部标签
+ */
+export function closeOtherTabs(id: string) {
+    const keep = store.state.tabItems.find(item => item.id === id);
+    const list = keep ? withHomeTab([keep]) : [homeTab()];
+    const activeId = keep ? keep.id : list[0].id;
+    list.forEach(item => item.isActive = item.id === activeId);
+    store.state.tabItems = list;
+    const active = list.find(item => item.isActive);
+    if (active?.url) {
+        router.push({path: active.url}).catch(() => undefined);
+    }
+}
+
+/**
+ * 关闭全部标签，回到首页
+ */
+export function closeAllTabs() {
+    store.state.tabItems = [homeTab()];
+    store.state.tabItems[0].isActive = true;
+    router.push({path: HOME_TAB_URL}).catch(() => undefined);
+}
+
+/**
+ * 重建当前页面（保留标签，不清空状态）
+ */
+export function refreshCurrentView() {
+    store.state.refreshKey += 1;
 }
 
 export function updateTabItem(newUrl: string, newTitle: string) {
@@ -82,17 +138,15 @@ export function updateTabItem(newUrl: string, newTitle: string) {
     store.state.tabItems.forEach((item: TabItem) => {
         if (item.id == newId) {
             item.name = newTitle;
-            console.log('item=', item)
             return true;
         }
     });
 }
 
 export function initTabItems() {
-    store.state.tabItems = [];
-    let url: string = '/admin/home';
-    store.state.tabItems.push({name: '首页', id: md5(url), isActive: true, url: url});
-    router.push({path: url}).then(r => console.log(r));
+    store.state.tabItems = [homeTab()];
+    store.state.tabItems[0].isActive = true;
+    router.push({path: HOME_TAB_URL}).catch(() => undefined);
 }
 
 /**

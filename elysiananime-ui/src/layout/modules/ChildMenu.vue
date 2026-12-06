@@ -28,7 +28,7 @@
 
 <script lang="ts" setup>
 import {router} from "@/router";
-import {addTabItem, useStore} from "@/store";
+import {useStore} from "@/store";
 
 defineProps<{
   menuList: MenuModel[]
@@ -44,20 +44,47 @@ const onClickMenu = (item: any) => {
   if (item.isExternalLink == 1) {
     window.open(item.routerPath, '_blank');
   } else {
+    // 标签由 AdminTab 监听路由变化统一添加，这里不再重复写
     router.push({path: item.routerPath});
-    addTabItem({name: item.menuName, url: item.routerPath, isActive: true});
   }
 }
 </script>
 
 <style lang="css">
-.el-menu-item.is-active {
-  color: #000000;
-  background-color: rgb(204, 204, 204);
-  padding: 3px;
+/* 菜单项：颜色过渡 + 主色浅底，去掉旧的灰色块与 padding 跳变 */
+.el-menu-item,
+.el-sub-menu__title {
+  position: relative;
+  transition: background-color .18s ease, color .18s ease;
 }
 
-.el-menu-item:hover {
-  background-color: rgb(204, 204, 204, 0.5);
+.el-menu-item:hover,
+.el-sub-menu__title:hover {
+  background-color: var(--el-color-primary-light-9);
+  color: var(--el-color-primary);
+}
+
+.el-menu-item.is-active {
+  color: var(--el-color-primary);
+  background-color: var(--el-color-primary-light-9);
+  font-weight: 600;
+}
+
+/* 左侧竖条指示器，折叠时也保留 */
+.el-menu-item.is-active::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 3px;
+  height: 18px;
+  border-radius: 0 3px 3px 0;
+  background-color: var(--el-color-primary);
+}
+
+/* 折叠态图标居中，避免宽度过渡时图标偏左 */
+.el-menu--collapse .el-menu-item.is-active::before {
+  display: none;
 }
 </style>
