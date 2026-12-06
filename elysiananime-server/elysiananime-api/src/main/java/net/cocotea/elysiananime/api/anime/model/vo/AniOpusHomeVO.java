@@ -90,6 +90,11 @@ public class AniOpusHomeVO implements Serializable {
      */
     private String lastEpisodeKey;
     /**
+     * 最近观看那一集的正片集号（取 ani_media.episode_no 的整数部分）。
+     * 卡片「看到 x/y」用；SP、番外等没有正片集号时为 null，前端自行兜底
+     */
+    private Integer lastEpisodeNo;
+    /**
      * 最近观看的媒体id
      */
     private BigInteger lastMediaId;

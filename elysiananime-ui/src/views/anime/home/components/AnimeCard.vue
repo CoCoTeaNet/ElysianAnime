@@ -79,6 +79,16 @@ const progressPercent = computed(() => {
   return duration > 0 ? Math.min(Number(props.opus.positionMs) / duration, 1) : 0;
 });
 
+/**
+ * 「看到第几集」：优先用后端给的最近观看那一集的正片集号。
+ * SP / 番外没有集号时退回已完成集数，都没有就不显示进度。
+ */
+const watchedEpisodeNo = computed(() => {
+  const no = Math.floor(Number(props.opus.lastEpisodeNo));
+  if (Number.isFinite(no) && no > 0) return no;
+  return Math.min(Number(props.opus.completedCount) || 0, totalEpisodes.value);
+});
+
 const metaLine = computed(() => {
   const parts: string[] = [];
   if (Number(props.opus.isFollow) === 0) {
@@ -89,9 +99,11 @@ const metaLine = computed(() => {
     }
   } else if (totalEpisodes.value > 0 && Number(props.opus.mediaCount) > 0) {
     // 集数进度只在「在看」时展示；已看完显示总集数（手动标记时进度可能不全），
-    // 未看即使有残留进度行也不能写「已看 x/N」，否则和状态文案自相矛盾
-    if (readStatusCode.value === 2) {
-      parts.push(`已看 ${Math.min(Number(props.opus.completedCount) || 0, totalEpisodes.value)}/${totalEpisodes.value}`);
+    // 未看即使有残留进度行也不能写进度，否则和状态文案自相矛盾。
+    // 「看到 x/N」跟随最近观看的那一集，不要求看到片尾
+    const watched = watchedEpisodeNo.value;
+    if (readStatusCode.value === 2 && watched > 0) {
+      parts.push(`看到 ${Math.min(watched, totalEpisodes.value)}/${totalEpisodes.value}`);
     } else {
       parts.push(`共 ${totalEpisodes.value} 集`);
     }
