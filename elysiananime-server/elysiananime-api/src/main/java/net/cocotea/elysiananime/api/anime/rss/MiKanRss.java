@@ -52,8 +52,11 @@ import org.w3c.dom.NodeList;
 import java.io.File;
 import java.math.BigInteger;
 import java.net.URI;
+import java.time.LocalDateTime;
 import java.util.*;
 import java.util.concurrent.TimeUnit;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 
 import static net.cocotea.elysiananime.common.constant.RedisKeyConst.RSS_RESULT_CACHE;
@@ -72,6 +75,16 @@ public class MiKanRss {
      * 拉取 RSS 的超时时间，避免第三方站点无响应时把接口一起拖住
      */
     private static final int RSS_HTTP_TIMEOUT_MS = 15_000;
+
+    /**
+     * 输入里没有站点信息（纯番剧 ID）时使用的默认蜜柑地址
+     */
+    private static final String DEFAULT_MIKAN_HOST = "mikanime.tv";
+
+    /**
+     * 标题开头的字幕组标记：[组名] 或 【组名】
+     */
+    private static final Pattern LEADING_GROUP = Pattern.compile("^\\s*(?:\\[[^\\]]*\\]|【[^】]*】)\\s*");
 
     @Inject
     private DefaultProp defaultProp;
@@ -430,33 +443,58 @@ public class MiKanRss {
     }
 
     /**
-     * 快速订阅准备：从蜜柑 RSS 链接解析 bangumiId，自动补齐番剧信息并返回 RSS 解析结果
+     * 快速订阅准备：解析输入的番剧链接，自动补齐番剧信息并返回 RSS 解析结果
+     * <p>
+     * 支持三种输入：蜜柑番剧页（/Home/Bangumi/681）、RSS 链接（带 bangumiId）、纯番剧 ID。
+     * 解析不到 Bangumi 条目（冷门番、新番、其它站点的 RSS）时不再直接失败，改用 RSS 标题创建番剧。
      *
-     * @param rssUrl 蜜柑番剧 RSS 链接
+     * @param rssUrl 番剧页 / RSS 链接 / 番剧 ID
      * @return {@link QuickSubscribeVO}
      */
     public QuickSubscribeVO quickPrepare(String rssUrl) throws BusinessException {
         if (StrUtil.isBlank(rssUrl)) {
-            throw new BusinessException("请填写 RSS 订阅链接");
+            throw new BusinessException("请粘贴蜜柑番剧链接、RSS 链接，或直接输入番剧 ID");
         }
-        String bangumiId = ReUtil.get("(?i)[?&]bangumiId=(\\d+)", rssUrl.trim(), 1);
-        if (StrUtil.isBlank(bangumiId)) {
-            throw new BusinessException("链接中未找到 bangumiId，请粘贴蜜柑番剧的 RSS 链接");
+        String input = rssUrl.trim();
+        String bangumiId = extractBangumiId(input);
+        String subscribeUrl = resolveRssUrl(input, bangumiId);
+        if (StrUtil.isBlank(subscribeUrl)) {
+            throw new BusinessException("链接格式有误，请粘贴蜜柑番剧页或 RSS 链接");
         }
-        String subjectId = resolveBgmSubjectId(rssUrl.trim(), bangumiId);
-        String detailUrl = "/subject/" + subjectId;
-        Map<String, Object> params = new HashMap<>(1);
-        params.put("detailUrl", detailUrl);
-        AniOpus opus = lightDao.findOne("ani_opus_findList", params, AniOpus.class);
-        boolean existed = opus != null;
-        if (!existed) {
-            BigInteger opusId = aniSpiderService.addOpusFromBangumi("https://bgm.tv/subject/" + subjectId, IsEnum.N.getCode().intValue());
-            opus = aniOpusService.loadById(opusId);
+
+        // 先解析 RSS：既用于校验链接有效，也作为解析不到 Bangumi 时的兜底名称来源
+        MkXmlDetail detail = doParseMkXmlDetail(subscribeUrl);
+
+        String subjectId = StrUtil.isBlank(bangumiId) ? null : resolveBgmSubjectId(subscribeUrl, bangumiId);
+        String source = "bangumi";
+        boolean existed = false;
+        AniOpus opus = null;
+        if (StrUtil.isNotBlank(subjectId)) {
+            Map<String, Object> params = new HashMap<>(1);
+            params.put("detailUrl", "/subject/" + subjectId);
+            opus = lightDao.findOne("ani_opus_findList", params, AniOpus.class);
+            existed = opus != null;
+            if (!existed) {
+                BigInteger opusId = aniSpiderService.addOpusFromBangumi("https://bgm.tv/subject/" + subjectId, IsEnum.N.getCode().intValue());
+                opus = aniOpusService.loadById(opusId);
+            }
+        }
+        if (opus == null) {
+            source = "rss";
+            String[] names = guessOpusName(detail.getChannelTitle(), firstItemTitle(detail));
+            String nameCn = names[0];
+            if (StrUtil.isBlank(nameCn)) {
+                throw new BusinessException("RSS 中没有番剧名称，无法自动创建番剧");
+            }
+            opus = findOpusByNameCn(nameCn);
+            existed = opus != null;
+            if (!existed) {
+                opus = createOpusFromRssTitle(nameCn, names[1]);
+            }
         }
         if (opus == null) {
             throw new BusinessException("番剧信息创建失败，请稍后重试");
         }
-        MkXmlDetail detail = doParseMkXmlDetail(rssUrl.trim());
         return new QuickSubscribeVO()
                 .setOpusId(opus.getId())
                 .setNameCn(opus.getNameCn())
@@ -464,6 +502,8 @@ public class MiKanRss {
                 .setCoverUrl(opus.getCoverUrl())
                 .setDetailInfoUrl(opus.getDetailInfoUrl())
                 .setExisted(existed)
+                .setSource(source)
+                .setRssUrl(subscribeUrl)
                 .setRssStatus(opus.getRssStatus())
                 .setRssLevelIndex(opus.getRssLevelIndex())
                 .setRssFileType(opus.getRssFileType())
@@ -473,31 +513,164 @@ public class MiKanRss {
     }
 
     /**
-     * 从蜜柑番剧页面解析对应的 Bangumi 条目ID
+     * 从输入中提取番剧 ID：兼容 RSS 链接、番剧页链接与纯数字
      */
-    private String resolveBgmSubjectId(String rssUrl, String bangumiId) throws BusinessException {
-        String host;
-        try {
-            host = URI.create(rssUrl).getHost();
-        } catch (Exception e) {
-            host = null;
+    static String extractBangumiId(String input) {
+        String text = StrUtil.trimToEmpty(input);
+        if (StrUtil.isBlank(text)) {
+            return null;
         }
+        if (ReUtil.isMatch("^\\d+$", text)) {
+            return text;
+        }
+        String id = ReUtil.get("(?i)[?&]bangumiId=(\\d+)", text, 1);
+        if (StrUtil.isNotBlank(id)) {
+            return id;
+        }
+        return ReUtil.get("(?i)/bangumi/(\\d+)", text, 1);
+    }
+
+    /**
+     * 归一化成可订阅的 RSS 地址；输入是番剧页/纯数字时按站点拼出「全部字幕组」的 RSS
+     */
+    static String resolveRssUrl(String input, String bangumiId) {
+        String text = StrUtil.trimToEmpty(input);
+        if (StrUtil.isBlank(bangumiId)) {
+            // 没有 bangumiId 就只能当 RSS 链接用（其它站点/自建订阅源）
+            return isHttpUrl(text) ? text : "";
+        }
+        String host = extractHost(text);
+        if (ReUtil.contains("(?i)[?&]bangumiId=\\d+", text) && StrUtil.isNotBlank(host)) {
+            // 已经是 RSS 链接，保留原字幕组等参数
+            return text;
+        }
+        return "https://" + StrUtil.blankToDefault(host, DEFAULT_MIKAN_HOST) + "/RSS/Bangumi?bangumiId=" + bangumiId;
+    }
+
+    private static boolean isHttpUrl(String text) {
+        String scheme = extractScheme(text);
+        return ("http".equals(scheme) || "https".equals(scheme)) && StrUtil.isNotBlank(extractHost(text));
+    }
+
+    private static String extractHost(String text) {
+        try {
+            String host = URI.create(StrUtil.trimToEmpty(text)).getHost();
+            return StrUtil.isBlank(host) ? null : host;
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    private static String extractScheme(String text) {
+        try {
+            String scheme = URI.create(StrUtil.trimToEmpty(text)).getScheme();
+            return scheme == null ? null : scheme.toLowerCase(Locale.ROOT);
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    /**
+     * 从蜜柑番剧页面解析对应的 Bangumi 条目ID；解析不到返回 null，由调用方走 RSS 标题兜底
+     */
+    private String resolveBgmSubjectId(String rssUrl, String bangumiId) {
+        String host = extractHost(rssUrl);
         if (StrUtil.isBlank(host)) {
-            throw new BusinessException("RSS 链接格式有误");
+            return null;
         }
         String pageUrl = "https://" + host + "/Home/Bangumi/" + bangumiId;
         String html;
         try {
             html = HttpUtil.get(pageUrl, RSS_HTTP_TIMEOUT_MS);
         } catch (Exception e) {
-            log.warn("quickPrepare >>> 请求蜜柑番剧页面失败, url={}, error={}", pageUrl, e.getMessage());
-            throw new BusinessException("无法访问蜜柑番剧页面，请检查链接或网络");
+            log.warn("quickPrepare >>> 请求蜜柑番剧页面失败，改用 RSS 标题创建番剧, url={}, error={}", pageUrl, e.getMessage());
+            return null;
         }
         String subjectId = ReUtil.get("(?i)(?:bgm\\.tv|bangumi\\.tv)/subject/(\\d+)", html, 1);
         if (StrUtil.isBlank(subjectId)) {
-            throw new BusinessException("未能从蜜柑页面解析到 Bangumi 作品，请先手动添加番剧");
+            log.info("quickPrepare >>> 蜜柑页面未找到 Bangumi 条目，改用 RSS 标题创建番剧, url={}", pageUrl);
+            return null;
         }
         return subjectId;
+    }
+
+    private AniOpus findOpusByNameCn(String nameCn) {
+        if (StrUtil.isBlank(nameCn)) {
+            return null;
+        }
+        Map<String, Object> params = new HashMap<>(1);
+        params.put("nameCn", nameCn);
+        return lightDao.findOne("ani_opus_findList", params, AniOpus.class);
+    }
+
+    /**
+     * 兜底创建番剧：没有 Bangumi 信息，只能写入 RSS 里拿到的名称，封面/简介后续可在管理端补充
+     */
+    private AniOpus createOpusFromRssTitle(String nameCn, String nameOriginal) {
+        AniOpus opus = new AniOpus()
+                .setNameCn(StrUtil.subPre(nameCn, 100))
+                .setNameOriginal(StrUtil.isBlank(nameOriginal) ? null : StrUtil.subPre(nameOriginal, 100))
+                .setDetailInfoUrl("")
+                .setRssStatus(RssStatusEnum.UNSUBSCRIBED.getCode())
+                .setRssLevelIndex(0)
+                .setHasResource(IsEnum.N.getCode())
+                .setMediaCount(0)
+                .setIsDeleted(IsEnum.N.getCode())
+                .setCreateTime(LocalDateTime.now())
+                .setUpdateTime(LocalDateTime.now());
+        lightDao.save(opus);
+        log.info("quickPrepare >>> 按 RSS 标题创建番剧, nameCn={}, nameOriginal={}", nameCn, nameOriginal);
+        return opus;
+    }
+
+    private static String firstItemTitle(MkXmlDetail detail) {
+        if (detail == null || detail.getItemList() == null || detail.getItemList().isEmpty()) {
+            return "";
+        }
+        return StrUtil.nullToEmpty(detail.getItemList().get(0).getTitle());
+    }
+
+    /**
+     * 从 RSS 频道标题（缺失时退回第一条资源标题）猜测番剧名
+     *
+     * @return [中文名/主名称, 原名]
+     */
+    static String[] guessOpusName(String channelTitle, String itemTitle) {
+        boolean fromItem = StrUtil.isBlank(channelTitle);
+        String text = fromItem ? StrUtil.nullToEmpty(itemTitle) : channelTitle;
+        text = stripLeadingGroups(text);
+        if (StrUtil.isBlank(text)) {
+            text = stripLeadingGroups(StrUtil.nullToEmpty(itemTitle));
+            fromItem = true;
+        }
+        if (fromItem) {
+            // 资源标题尾部通常是「 - 12 [1080p]」，去掉带数字的最后一段
+            int idx = text.lastIndexOf(" - ");
+            if (idx > 0 && ReUtil.contains("\\d", text.substring(idx))) {
+                text = text.substring(0, idx);
+            }
+        }
+        text = text.trim();
+        if (StrUtil.isBlank(text)) {
+            return new String[]{"", ""};
+        }
+        String[] parts = text.split("\\s+[/／|｜]\\s+", 2);
+        String nameCn = parts[0].trim();
+        String nameOriginal = parts.length > 1 ? parts[1].trim() : "";
+        return new String[]{nameCn, nameOriginal};
+    }
+
+    /**
+     * 去掉开头的 [字幕组] / 【字幕组】 标记，可能连续多个
+     */
+    private static String stripLeadingGroups(String text) {
+        String result = StrUtil.nullToEmpty(text).trim();
+        Matcher matcher = LEADING_GROUP.matcher(result);
+        while (matcher.find()) {
+            result = result.substring(matcher.end());
+            matcher = LEADING_GROUP.matcher(result);
+        }
+        return result.trim();
     }
 
     /**
@@ -507,7 +680,8 @@ public class MiKanRss {
      * @return {@link MkXmlDetail}
      */
     public MkXmlDetail doParseMkXmlDetail(String rssUrl) throws BusinessException {
-        List<MkXmlItem> mkXmlItems = parseXmlItems(fetchRssContent(rssUrl));
+        String content = fetchRssContent(rssUrl);
+        List<MkXmlItem> mkXmlItems = parseXmlItems(content);
         // 标题碎片
         List<List<String>> titleFragmentList = new ArrayList<>();
         // 集数索引
@@ -529,9 +703,33 @@ public class MiKanRss {
             item.setTitleHtml(titleHtml);
         }
         return new MkXmlDetail()
+                .setChannelTitle(parseChannelTitle(content))
                 .setItemList(mkXmlItems)
                 .setTitleFragmentList(titleFragmentList)
                 .setEpisodeIndexList(episodeIndexList);
+    }
+
+    /**
+     * 取 RSS 的 channel 标题，解析不到返回空串
+     */
+    private String parseChannelTitle(String content) {
+        try {
+            Document xml = XmlUtil.parseXml(content);
+            NodeList channels = xml.getElementsByTagName("channel");
+            if (channels.getLength() == 0) {
+                return "";
+            }
+            NodeList children = channels.item(0).getChildNodes();
+            for (int i = 0; i < children.getLength(); i++) {
+                Node node = children.item(i);
+                if ("title".equals(node.getNodeName())) {
+                    return StrUtil.nullToEmpty(node.getTextContent()).trim();
+                }
+            }
+        } catch (Exception e) {
+            log.debug("解析 RSS channel 标题失败：{}", e.getMessage());
+        }
+        return "";
     }
 
     public JSONObject getRssWorkStatus() {

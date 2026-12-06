@@ -10,6 +10,13 @@ import java.util.List;
 public class MkXmlDetail {
 
     /**
+     * RSS 频道标题（通常是番剧名，不含字幕组）
+     * <p>
+     * 解析不到 Bangumi 条目时用它来兜底创建番剧，避免冷门番完全无法订阅
+     */
+    private String channelTitle;
+
+    /**
      * 资源信息集合
      */
     List<MkXmlItem> itemList;

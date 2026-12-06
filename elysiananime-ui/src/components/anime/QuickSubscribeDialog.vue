@@ -14,16 +14,24 @@
           v-model="rssUrl"
           clearable
           :prefix-icon="Link"
-          placeholder="https://mikanime.tv/RSS/Bangumi?bangumiId=681&subgroupid=124"
+          placeholder="番剧页 / RSS 链接 / 番剧 ID，例如 https://mikanime.tv/Home/Bangumi/681"
           @keyup.enter="onParse"
       />
       <p class="ea-quick__tip">
-        粘贴蜜柑番剧的 RSS 链接，解析后会自动按 bangumiId 创建番剧并生成订阅配置。
+        番剧页链接、RSS 链接、纯番剧 ID 都可以。想指定字幕组就复制对应的 RSS 链接；找不到 Bangumi 条目时会按 RSS 里的番名创建番剧。
       </p>
       <div class="ea-quick__input-foot">
-        <el-link :href="`https://mikanime.tv/Home/Search?searchstr=${searchKey}`" type="warning" target="_blank">
-          去蜜柑查找番剧
-        </el-link>
+        <el-input
+            v-model="searchWord"
+            class="ea-quick__search"
+            clearable
+            placeholder="不知道链接？输入番名去蜜柑搜"
+            @keyup.enter="openMikanSearch"
+        >
+          <template #append>
+            <el-button @click="openMikanSearch">去蜜柑搜索</el-button>
+          </template>
+        </el-input>
         <el-button :loading="parsing" type="primary" @click="onParse">解析并预览</el-button>
       </div>
     </div>
@@ -41,8 +49,12 @@
           <div v-if="preview.nameOriginal" class="ea-quick__sub">{{ preview.nameOriginal }}</div>
           <div class="ea-quick__tags">
             <el-tag v-if="preview.existed" type="info" size="small">番剧已存在</el-tag>
+            <el-tag v-else-if="preview.source === 'rss'" type="warning" size="small">按 RSS 番名自动创建</el-tag>
             <el-tag v-else type="success" size="small">已自动创建番剧</el-tag>
             <el-tag v-if="mkXmlDetail.itemList?.length" size="small">解析到 {{ mkXmlDetail.itemList.length }} 条资源</el-tag>
+          </div>
+          <div v-if="preview.source === 'rss'" class="ea-quick__source-tip">
+            未关联 Bangumi，封面和简介为空，可稍后在番剧管理里补全
           </div>
         </div>
       </div>
@@ -143,7 +155,6 @@ import {Link} from "@element-plus/icons-vue";
 import {defaultExclusions, getRenames, quickPrepare, rssSubscribe} from "@/api/anime/ani-rss-api";
 import {ApiResultEnum} from "@/api/ApiResultEnum";
 import {API_BASE} from "@/utils/axios-util";
-import {RULE_URL_HTTP} from "@/utils/rules-util";
 
 defineProps<{ modelValue: boolean }>();
 const emit = defineEmits<{
@@ -152,6 +163,7 @@ const emit = defineEmits<{
 }>();
 
 const rssUrl = ref('');
+const searchWord = ref('');
 const parsing = ref(false);
 const submitting = ref(false);
 const renamesLoading = ref(false);
@@ -172,14 +184,32 @@ const form = reactive({
   rssOverride: 0,
 });
 
-const searchKey = computed(() => preview.value.nameCn || '');
+const mikanHost = computed(() => {
+  const matched = rssUrl.value.trim().match(/^https?:\/\/([^/?#]+)/i);
+  return matched ? matched[1] : 'mikanime.tv';
+});
 const coverSrc = computed(() => preview.value.coverUrl
     ? `${API_BASE}/anime/opus/cover?resName=${preview.value.coverUrl}&w=120&h=168`
     : '');
 const canSubmit = computed(() => !!form.rssOnlyMark && !renamesLoading.value);
 
+const isHttpUrl = (value: string) => /^https?:\/\/\S+$/i.test(value);
+
+/**
+ * 去蜜柑站内搜索：站点的 host 跟随用户输入的链接，没输入就用默认站
+ */
+const openMikanSearch = () => {
+  const word = searchWord.value.trim();
+  if (!word) {
+    ElMessage.warning('请输入番剧名称');
+    return;
+  }
+  window.open(`https://${mikanHost.value}/Home/Search?searchstr=${encodeURIComponent(word)}`, '_blank');
+};
+
 const onClosed = () => {
   rssUrl.value = '';
+  searchWord.value = '';
   parsed.value = false;
   preview.value = {};
   mkXmlDetail.value = {};
@@ -203,8 +233,12 @@ const backToInput = () => {
 
 const onParse = async () => {
   const url = rssUrl.value.trim();
-  if (!url || !RULE_URL_HTTP.test(url)) {
-    ElMessage.warning('RSS 链接格式有误');
+  if (!url) {
+    ElMessage.warning('请粘贴番剧链接或输入番剧 ID');
+    return;
+  }
+  if (!/^\d+$/.test(url) && !isHttpUrl(url)) {
+    ElMessage.warning('请输入番剧页链接、RSS 链接或纯番剧 ID');
     return;
   }
   parsing.value = true;
@@ -218,7 +252,8 @@ const onParse = async () => {
     preview.value = data;
     mkXmlDetail.value = data.detail || {};
     form.id = data.opusId ? String(data.opusId) : '';
-    form.rssUrl = url;
+    // 输入番剧页/纯 ID 时后端会拼出 RSS，这里用后端归一化后的地址，避免把网页地址当成订阅源存下去
+    form.rssUrl = data.rssUrl || url;
     form.rssFileType = data.rssFileType || 'mp4';
     form.rssLevelIndex = data.rssLevelIndex ?? 0;
     form.rssOnlyMark = data.rssOnlyMark || guessOnlyMark(data.detail);
@@ -363,7 +398,18 @@ const highlightParts = (title: string) => {
   display: flex;
   align-items: center;
   justify-content: space-between;
+  gap: var(--ea-space-4, 16px);
   margin-top: var(--ea-space-4, 16px);
+}
+
+.ea-quick__search {
+  max-width: 380px;
+}
+
+.ea-quick__source-tip {
+  margin-top: var(--ea-space-2, 8px);
+  font-size: 12px;
+  color: var(--el-color-warning);
 }
 
 .ea-quick__opus {

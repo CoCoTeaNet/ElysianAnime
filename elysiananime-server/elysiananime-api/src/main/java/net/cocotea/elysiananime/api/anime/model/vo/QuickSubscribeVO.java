@@ -44,6 +44,16 @@ public class QuickSubscribeVO {
     private Boolean existed;
 
     /**
+     * 作品信息来源：bangumi=由 Bangumi 条目创建，rss=未关联 Bangumi、按 RSS 标题创建
+     */
+    private String source;
+
+    /**
+     * 归一化后的订阅地址（输入番剧页或纯 ID 时由后端拼成 RSS）
+     */
+    private String rssUrl;
+
+    /**
      * 已有的订阅状态
      */
     private Integer rssStatus;
