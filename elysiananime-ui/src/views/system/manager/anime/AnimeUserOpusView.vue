@@ -34,8 +34,8 @@
                       fit="fill"/>
           </template>
         </el-table-column>
-        <el-table-column width="200" prop="nameOriginal" label="原名"/>
-        <el-table-column width="200" prop="nameCn" label="中文名">
+        <el-table-column min-width="200" prop="nameOriginal" label="原名"/>
+        <el-table-column min-width="240" prop="nameCn" label="中文名">
           <template #default="scope">
             <div>
               <el-link :icon="VideoCameraFilled"
