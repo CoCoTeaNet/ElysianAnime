@@ -49,6 +49,9 @@ elysiananime:
     enable: true
     host: 127.0.0.1
     port: 10808
+    # RSS 订阅（蜜柑）是否走代理。
+    # 留空则跟随 enable；蜜柑直连正常、或代理只转发部分站点时，可单独设为 false
+    # rss-enable: false
   # 文件存放配置
   file:
     # 背景存放的地址

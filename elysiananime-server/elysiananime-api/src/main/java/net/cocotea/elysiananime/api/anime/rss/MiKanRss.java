@@ -429,7 +429,7 @@ public class MiKanRss {
      * 这时要能退回直连——否则会把原本能通的请求也一起弄坏。
      */
     private String httpGet(String url) {
-        boolean useProxy = "true".equalsIgnoreCase(StrUtil.blankToDefault(proxyProp.getEnable(), "false"));
+        boolean useProxy = proxyProp.isRssEnabled();
         if (useProxy) {
             try {
                 return doHttpGet(url, proxyProp.getProxy(), PROXY_HTTP_TIMEOUT_MS);
