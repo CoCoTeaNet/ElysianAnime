@@ -28,8 +28,8 @@
       <el-table v-if="isShowTable" stripe row-key="id" :data="records" v-model:default-expand-all="isExpandAll"
                 @selection-change="handleSelectionChange">
         <el-table-column type="selection" width="80"/>
-        <el-table-column prop="menuName" width="300" label="权限名称"/>
-        <el-table-column prop="permissionCode" width="400" label="权限编号"/>
+        <el-table-column prop="menuName" min-width="300" label="权限名称"/>
+        <el-table-column prop="permissionCode" min-width="400" label="权限编号"/>
         <el-table-column prop="sort" width="200" label="显示顺序" sortable/>
         <el-table-column prop="createTime" width="200" label="创建时间"/>
         <el-table-column prop="updateTime" width="200" label="更新时间"/>
