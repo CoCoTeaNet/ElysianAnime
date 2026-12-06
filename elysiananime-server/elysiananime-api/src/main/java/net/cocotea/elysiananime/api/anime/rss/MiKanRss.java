@@ -53,6 +53,7 @@ import org.w3c.dom.NodeList;
 
 import java.io.File;
 import java.math.BigInteger;
+import java.net.Proxy;
 import java.net.URI;
 import java.time.LocalDateTime;
 import java.util.*;
@@ -77,6 +78,12 @@ public class MiKanRss {
      * 拉取 RSS 的超时时间，避免第三方站点无响应时把接口一起拖住
      */
     private static final int RSS_HTTP_TIMEOUT_MS = 15_000;
+
+    /**
+     * 走代理时的超时时间。代理正常时 1~3 秒就返回，这里给短一点，
+     * 失败后还要回退直连，不能把两次超时叠加得太久
+     */
+    private static final int PROXY_HTTP_TIMEOUT_MS = 10_000;
 
     /**
      * 输入里没有站点信息（纯番剧 ID）时使用的默认蜜柑地址
@@ -418,14 +425,28 @@ public class MiKanRss {
      * <p>
      * 蜜柑主域名已迁到 mikanani.me（mikanime.tv 会 302 过去），该域名在国内直连会被限速：
      * 实测 RSS 要 12 秒以上、番剧页直接超时；走代理 1~3 秒就能返回。
-     * 所以这里与 {@code BangumiClient} 保持一致，配置了代理就走代理。
+     * 所以配置了代理时优先走代理，但代理本身可能没开、端口不对或容器连不到宿主的 127.0.0.1，
+     * 这时要能退回直连——否则会把原本能通的请求也一起弄坏。
      */
     private String httpGet(String url) {
+        boolean useProxy = "true".equalsIgnoreCase(StrUtil.blankToDefault(proxyProp.getEnable(), "false"));
+        if (useProxy) {
+            try {
+                return doHttpGet(url, proxyProp.getProxy(), PROXY_HTTP_TIMEOUT_MS);
+            } catch (Exception e) {
+                log.warn("蜜柑请求走代理失败，回退直连重试，url={}, proxy={}:{}, error={}",
+                        url, proxyProp.getHost(), proxyProp.getPort(), e.getMessage());
+            }
+        }
+        return doHttpGet(url, null, RSS_HTTP_TIMEOUT_MS);
+    }
+
+    private String doHttpGet(String url, Proxy proxy, int timeoutMs) {
         HttpRequest request = HttpUtil.createGet(url)
                 .setFollowRedirects(true)
-                .timeout(RSS_HTTP_TIMEOUT_MS);
-        if ("true".equalsIgnoreCase(StrUtil.blankToDefault(proxyProp.getEnable(), "false"))) {
-            request.setProxy(proxyProp.getProxy());
+                .timeout(timeoutMs);
+        if (proxy != null) {
+            request.setProxy(proxy);
         }
         return request.execute().body();
     }
