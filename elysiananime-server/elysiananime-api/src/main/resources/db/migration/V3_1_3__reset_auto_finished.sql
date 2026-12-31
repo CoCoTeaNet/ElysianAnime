@@ -10,6 +10,5 @@ JOIN ani_user_opus_progress p
  AND p.is_deleted = 0
 SET auo.read_status = 2
 WHERE auo.read_status = 1
-  AND auo.is_deleted = 0
   AND p.is_completed = 1
   AND p.watched_ms > 0;
