@@ -15,6 +15,7 @@ import cn.hutool.http.HttpRequest;
 import cn.hutool.http.HttpUtil;
 import com.alibaba.fastjson2.JSONArray;
 import com.alibaba.fastjson2.JSONObject;
+import net.cocotea.elysiananime.api.anime.media.MediaPathUtils;
 import net.cocotea.elysiananime.api.anime.media.MediaScanner;
 import net.cocotea.elysiananime.api.anime.model.dto.AniAddOpusTorrentDTO;
 import net.cocotea.elysiananime.api.anime.model.dto.AniRssDTO;
@@ -43,6 +44,7 @@ import net.cocotea.elysiananime.util.RuleUtils;
 import org.noear.solon.annotation.Component;
 import org.noear.solon.annotation.Inject;
 import org.sagacity.sqltoy.dao.LightDao;
+import org.sagacity.sqltoy.model.EntityQuery;
 import org.sagacity.sqltoy.solon.annotation.Db;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -784,11 +786,30 @@ public class MiKanRss {
 
     public void doRenameBtV2() {
         String fileSeparator = File.separator;
-        JSONArray completedArr = qbApiUtils.info("completed");
-        JSONArray seedingArr = qbApiUtils.info("seeding");
-        completedArr.fluentAddAll(seedingArr);
+        JSONArray tasks = new JSONArray();
+        // 两组查询各自容错：qB 某一组失败不阻断另一组
+        try {
+            tasks.fluentAddAll(qbApiUtils.info("completed"));
+        } catch (Exception e) {
+            log.error("doRenameBtV2 >>>>> 查询 completed 失败：{}", e.getMessage(), e);
+        }
+        try {
+            tasks.fluentAddAll(qbApiUtils.info("seeding"));
+        } catch (Exception e) {
+            log.error("doRenameBtV2 >>>>> 查询 seeding 失败：{}", e.getMessage(), e);
+        }
+        if (tasks.isEmpty()) {
+            return;
+        }
+        List<AniOpus> allOpus;
+        try {
+            allOpus = lightDao.findEntity(AniOpus.class, EntityQuery.create().where("is_deleted = 0"));
+        } catch (Exception e) {
+            log.warn("doRenameBtV2 >>>>> 加载作品列表失败，仅按名称反查：{}", e.getMessage());
+            allOpus = Collections.emptyList();
+        }
 
-        for (Object obj : completedArr) {
+        for (Object obj : tasks) {
             QbInfo info = BeanUtil.toBean(obj, QbInfo.class);
             log.info("doRenameBtV2 >>>>> QbInfo: {}", info.toString());
             try {
@@ -803,9 +824,8 @@ public class MiKanRss {
                 String relativePath = StrUtil.replace(info.getContentPath(), info.getSavePath() + fileSeparator, "");
                 String msg = qbApiUtils.renameFile(info.getHash(), info.getName(), relativePath);
                 log.info("doRenameBtV2 >>>>> call qb renameFile api, msg: {}", msg);
-                // 通知
-                String opusName = FileUtil.file(info.getSavePath()).getName();
-                AniOpus aniOpus = aniOpusService.loadByNameCn(opusName);
+                // 通知：优先按下载路径归属反查作品，找不到再按保存目录名匹配作品名
+                AniOpus aniOpus = resolveOpus(allOpus, contentPath, info.getSavePath());
                 // 下载完成后触发该作品的媒体扫描
                 if (aniOpus != null) {
                     mediaScanner.scanOpusAsync(aniOpus.getId(), MediaScanner.SOURCE_RSS);
@@ -814,6 +834,50 @@ public class MiKanRss {
             } catch (Exception ex) {
                 log.error("doRenameBtV2 >>>>> 重命名失败，作品：{}，errorMsg：{}", info.getName(), ex.getMessage(), ex);
             }
+        }
+    }
+
+    /**
+     * 按下载路径反查作品：优先用 contentPath 匹配已记录的 media_dir（目录前缀），
+     * 找不到再用保存目录最后一级目录名精确匹配 name_cn 兜底。
+     * <p>
+     * 只靠目录名匹配时，目录改过名、名字有空格/全半角差异就会失配，导致下载完成后不触发扫描。
+     */
+    private AniOpus resolveOpus(List<AniOpus> allOpus, String contentPath, String savePath) {
+        String contentNorm = MediaPathUtils.normalize(contentPath);
+        if (StrUtil.isNotBlank(contentNorm) && allOpus != null) {
+            AniOpus matched = null;
+            String matchedDir = null;
+            for (AniOpus opus : allOpus) {
+                if (StrUtil.isBlank(opus.getMediaDir())) {
+                    continue;
+                }
+                String dirNorm = MediaPathUtils.normalize(opus.getMediaDir());
+                if (StrUtil.isBlank(dirNorm)) {
+                    continue;
+                }
+                boolean inside = contentNorm.equals(dirNorm) || contentNorm.startsWith(dirNorm + "/");
+                if (inside && (matchedDir == null || dirNorm.length() > matchedDir.length())) {
+                    matched = opus;
+                    matchedDir = dirNorm;
+                }
+            }
+            if (matched != null) {
+                return matched;
+            }
+        }
+        if (StrUtil.isBlank(savePath)) {
+            return null;
+        }
+        String opusName = FileUtil.file(savePath).getName();
+        if (StrUtil.isBlank(opusName)) {
+            return null;
+        }
+        try {
+            return aniOpusService.loadByNameCn(opusName);
+        } catch (Exception e) {
+            log.warn("doRenameBtV2 >>>>> 按名称反查作品失败，name：{}，errorMsg：{}", opusName, e.getMessage());
+            return null;
         }
     }
 

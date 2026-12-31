@@ -48,7 +48,7 @@
 </template>
 
 <script setup lang="ts">
-import {computed, nextTick, onMounted, ref, watch} from "vue";
+import {computed, nextTick, onBeforeUnmount, onMounted, ref, watch} from "vue";
 import {useRoute} from "vue-router";
 import {ElMessage} from "element-plus";
 import {router} from "@/router";
@@ -56,6 +56,7 @@ import {getOpusMedia} from "@/api/anime/ani-opus-api";
 import userOpusApi, {unfollow} from "@/api/anime/ani-user-opus-api";
 import rssApi from "@/api/anime/ani-rss-api";
 import {scanOpus} from "@/api/anime/ani-media-api";
+import {ApiResultEnum} from "@/api/ApiResultEnum";
 import sysUserApi from "@/api/system/sys-user-api.ts";
 import {reqCommonFeedback, reqSuccessFeedback} from "@/api/ApiFeedback";
 import {addTabItem, updateTabItem, useStore} from "@/store";
@@ -83,6 +84,10 @@ const currentMediaId = ref<string>('');
 let openedByPush = false;
 // 切换番剧时复用组件实例，弹窗关闭回调不能走 back/replace 和重复加载
 let switchingOpus = false;
+// 页面重新可见时的静默刷新节流
+let lastLoadAt = 0;
+// 重新扫描后的详情轮询定时器
+let rescanPollTimer: number | null = null;
 
 const opusId = computed(() => route.params.id as string);
 
@@ -116,6 +121,12 @@ const canOperateRss = computed(() =>
 onMounted(() => {
   loadRoles();
   load();
+  document.addEventListener('visibilitychange', onVisibilityChange);
+});
+
+onBeforeUnmount(() => {
+  document.removeEventListener('visibilitychange', onVisibilityChange);
+  stopRescanPoll();
 });
 
 const loadRoles = () => {
@@ -124,9 +135,12 @@ const loadRoles = () => {
   });
 };
 
-const load = () => {
+const load = (silent = false) => {
   const targetId = opusId.value;
-  loading.value = true;
+  lastLoadAt = Date.now();
+  if (!silent) {
+    loading.value = true;
+  }
   reqCommonFeedback(getOpusMedia(targetId), (data: any) => {
     // 快速切换标签时丢弃上一部作品的迟到响应
     if (targetId !== opusId.value) {
@@ -304,10 +318,66 @@ const onCloseRss = () => {
   });
 };
 
+const mediaSignature = (list: any[]) =>
+    list.map(item => `${item.mediaId}:${item.episodeKey}:${item.displayName ?? ''}`).join('|');
+
+const stopRescanPoll = () => {
+  if (rescanPollTimer !== null) {
+    window.clearInterval(rescanPollTimer);
+    rescanPollTimer = null;
+  }
+};
+
+/**
+ * 单部扫描是后台异步执行的，扫描状态接口不反映单部进度；
+ * 这里直接轮询详情接口，媒体列表有变化就重新加载并停止，最多约 75 秒
+ */
+const pollMediaChanged = (targetId: string, baseline: string) => {
+  stopRescanPoll();
+  let polls = 0;
+  const maxPolls = 25;
+  rescanPollTimer = window.setInterval(async () => {
+    polls++;
+    if (targetId !== opusId.value) {
+      stopRescanPoll();
+      return;
+    }
+    try {
+      const res: any = await getOpusMedia(targetId);
+      if (res?.code === ApiResultEnum.SUCCESS) {
+        const next = res.data?.mediaList || [];
+        if (mediaSignature(next) !== baseline) {
+          stopRescanPoll();
+          load(true);
+          return;
+        }
+      }
+    } catch (e) {
+      // 单次失败忽略，下一轮再试
+    }
+    if (polls >= maxPolls) {
+      stopRescanPoll();
+    }
+  }, 3000);
+};
+
 const onRescan = () => {
-  reqCommonFeedback(scanOpus(opusId.value), () => {
-    ElMessage.success('已触发重新扫描');
+  const targetId = opusId.value;
+  const baseline = mediaSignature(mediaList.value);
+  reqCommonFeedback(scanOpus(targetId), () => {
+    ElMessage.success('已触发重新扫描，完成后自动刷新');
+    pollMediaChanged(targetId, baseline);
   });
+};
+
+const onVisibilityChange = () => {
+  if (document.visibilityState !== 'visible' || dialogVisible.value) {
+    return;
+  }
+  if (Date.now() - lastLoadAt < 30_000) {
+    return;
+  }
+  load(true);
 };
 </script>
 

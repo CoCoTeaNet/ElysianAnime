@@ -34,11 +34,24 @@ public class OpusJobs {
 
     @Scheduled(cron = "0 0/5 * * * ?")
     public void scanBt() {
+        // 每一步各自容错：qB 异常时只记日志，不影响其它步骤继续执行
         // 定时重命名
-        miKanRss.doRenameBtV2();
+        try {
+            miKanRss.doRenameBtV2();
+        } catch (Exception e) {
+            log.error("scanBt >>>>> 重命名任务执行失败：{}", e.getMessage(), e);
+        }
         // 清理历史记录
-        miKanRss.clearHistory();
-        miKanRss.doCloseSubscribe();
+        try {
+            miKanRss.clearHistory();
+        } catch (Exception e) {
+            log.error("scanBt >>>>> 清理历史任务执行失败：{}", e.getMessage(), e);
+        }
+        try {
+            miKanRss.doCloseSubscribe();
+        } catch (Exception e) {
+            log.error("scanBt >>>>> 关闭订阅任务执行失败：{}", e.getMessage(), e);
+        }
     }
 
     /**

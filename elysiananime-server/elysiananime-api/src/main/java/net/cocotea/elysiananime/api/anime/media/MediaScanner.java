@@ -83,6 +83,11 @@ public class MediaScanner {
 
     private static final long EVENT_DEBOUNCE_MS = 30_000;
 
+    /**
+     * 扫描时有文件因「修改时间在 60 秒静默期内」被跳过时，延迟重扫的间隔（覆盖静默期）
+     */
+    private static final long RETRY_AFTER_SKIPPED_SECONDS = 70;
+
     private static final String INTERVAL_PROP = "elysiananime.media.scan.interval";
 
     private static final long DEFAULT_INTERVAL_MS = 15 * 60_000L;
@@ -384,6 +389,10 @@ public class MediaScanner {
     }
 
     private void scanSingle(BigInteger opusId, Integer source) {
+        scanSingle(opusId, source, true);
+    }
+
+    private void scanSingle(BigInteger opusId, Integer source, boolean retryOnSkipped) {
         try {
             AniOpus opus = lightDao.loadById(AniOpus.class, opusId);
             if (opus == null || (opus.getIsDeleted() != null && opus.getIsDeleted() == 1)) {
@@ -394,9 +403,29 @@ public class MediaScanner {
                 log.debug("单部扫描找不到作品目录：{} ({})", opus.getNameCn(), opusId);
                 return;
             }
-            mediaScanExecutor.scanOpus(opus, dir, source == null ? SOURCE_SCAN : source);
+            MediaScanExecutor.Outcome outcome = mediaScanExecutor.scanOpus(opus, dir, source == null ? SOURCE_SCAN : source);
+            // 刚下载完的文件 mtime 还在静默期会被跳过：延迟再扫一次，避免等到 15 分钟后的全量扫描
+            if (retryOnSkipped && outcome.skipped > 0) {
+                scheduleScanRetry(opusId, source);
+            }
         } catch (Exception e) {
             log.error("单部扫描失败：{}", opusId, e);
+        }
+    }
+
+    /**
+     * 静默期跳过后延迟重扫一次（只重试一次，避免临时文件长期存在时反复兜圈）
+     */
+    private void scheduleScanRetry(BigInteger opusId, Integer source) {
+        try {
+            scheduler.schedule(() -> {
+                if (scheduler.isShutdown()) {
+                    return;
+                }
+                worker.execute(() -> scanSingle(opusId, source, false));
+            }, RETRY_AFTER_SKIPPED_SECONDS, TimeUnit.SECONDS);
+        } catch (RejectedExecutionException ignored) {
+            // 关闭中
         }
     }
 

@@ -33,7 +33,7 @@ sra-admin:
     # 支持上传的文件格式
     support-filetype: pdf,doc,docx,ppt,txt,md,xlsx,xlx,jpg,png
     # 媒体格式
-    media-filetype: mp4,avi,mpg,mpeg,wmv,flv,swf,mov,mkv
+    media-filetype: mp4,avi,mpg,mpeg,wmv,flv,swf,mov,mkv,rmvb,ts,m2ts,webm
 
 
 elysiananime:
