@@ -76,6 +76,7 @@
             @pause="onPause"
             @play="chromeVisible = true"
             @seeked="onSeeked"
+            @timeupdate="onTimeUpdate"
         />
         <player-error-state
             v-else
@@ -102,6 +103,17 @@
           <span>{{ countdown }} 秒后播放下一集</span>
           <el-button size="small" type="primary" @click="goNext">立即播放</el-button>
           <el-button size="small" @click="cancelCountdown">取消</el-button>
+        </div>
+        <!-- 最后一集快播完：提示可手动标记「已看完」 -->
+        <div v-if="showFinishPrompt" class="playback-dialog__finish">
+          <span class="playback-dialog__finish-text">最后一集快看完，要标记为「已看完」吗？</span>
+          <el-button
+              size="small"
+              type="primary"
+              :loading="markingFinished"
+              @click="markFinishedFromPrompt"
+          >标记已看完</el-button>
+          <el-button size="small" text class="playback-dialog__finish-later" @click="dismissFinishPrompt">暂不</el-button>
         </div>
       </div>
 
@@ -135,6 +147,8 @@ import {
   shouldRestartFromStart
 } from "@/composables/usePlaybackProgress";
 import {prepareTranscode, subtitleTracks, transcodeStatus, type SubtitleTrack, type TranscodeStatus} from "@/api/anime/ani-media-api";
+import userOpusApi from "@/api/anime/ani-user-opus-api";
+import {ApiResultEnum} from "@/api/ApiResultEnum";
 
 const props = defineProps<{
   visible: boolean;
@@ -144,6 +158,8 @@ const props = defineProps<{
   currentMediaId: string;
   progressMap: Record<string, { positionMs: number; durationMs: number; isCompleted: number }>;
   latestEpisodeKey: string;
+  /** 作品观看状态：1 表示已手动标记已看完 */
+  readStatus?: number;
   /** 初始续播位置（秒），来自 ?t= 或该集已有进度 */
   resumeSec: number;
   canRescan: boolean;
@@ -154,6 +170,7 @@ const emit = defineEmits<{
   (e: 'switch', media: any): void;
   (e: 'rescan'): void;
   (e: 'progress', result: any): void;
+  (e: 'marked-finished'): void;
 }>();
 
 const stageRef = ref<InstanceType<typeof VideoStage>>();
@@ -204,6 +221,83 @@ const currentTitle = computed(() => {
   }
   return media.displayName || media.episodeKey;
 });
+
+/** 最后一集播放到该比例视为「快看完了」，与服务端判定单集看完的 95% 对齐 */
+const FINISH_PROMPT_RATIO = 0.95;
+const nearEndPromptVisible = ref<boolean>(false);
+/** 用户点过「暂不」后本集不再提示，切集或重新打开弹窗时重置 */
+const finishPromptDismissed = ref<boolean>(false);
+const markingFinished = ref<boolean>(false);
+
+const isLastEpisode = computed(() => {
+  const media = currentMedia.value;
+  if (!media) {
+    return false;
+  }
+  if (props.latestEpisodeKey) {
+    return media.episodeKey === props.latestEpisodeKey;
+  }
+  const list = props.mediaList;
+  return list.length > 0 && list[list.length - 1]?.mediaId === media.mediaId;
+});
+
+const hasMarkedFinished = computed(() => Number(props.readStatus) === 1);
+
+/** 只在最后一集、未标记已看完、未点过暂不且有播放器时展示 */
+const showFinishPrompt = computed(() =>
+    nearEndPromptVisible.value
+    && isLastEpisode.value
+    && !hasMarkedFinished.value
+    && !finishPromptDismissed.value
+    && !error.value);
+
+const resetFinishPrompt = () => {
+  nearEndPromptVisible.value = false;
+  finishPromptDismissed.value = false;
+  markingFinished.value = false;
+};
+
+const onTimeUpdate = (currentTime: number, duration: number) => {
+  if (!isLastEpisode.value || hasMarkedFinished.value || finishPromptDismissed.value) {
+    return;
+  }
+  if (duration <= 0) {
+    return;
+  }
+  const ratio = currentTime / duration;
+  if (ratio >= FINISH_PROMPT_RATIO) {
+    nearEndPromptVisible.value = true;
+  } else if (ratio < 0.5) {
+    // 被拖回片头时收起提示，再次接近片尾还会弹
+    nearEndPromptVisible.value = false;
+  }
+};
+
+const dismissFinishPrompt = () => {
+  nearEndPromptVisible.value = false;
+  finishPromptDismissed.value = true;
+};
+
+const markFinishedFromPrompt = async () => {
+  if (markingFinished.value) {
+    return;
+  }
+  markingFinished.value = true;
+  try {
+    const res: any = await userOpusApi.update({opusId: props.opusId, readStatus: 1});
+    if (res?.code === ApiResultEnum.SUCCESS) {
+      nearEndPromptVisible.value = false;
+      ElMessage.success('已标记为看完');
+      emit('marked-finished');
+    } else {
+      ElMessage.error(res?.message || '标记失败，请稍后重试');
+    }
+  } catch (e) {
+    ElMessage.error('标记失败，请稍后重试');
+  } finally {
+    markingFinished.value = false;
+  }
+};
 
 const streamUrl = (mediaId: string) => `${API_BASE}/anime/media/${mediaId}/stream`;
 /** 兼容链路：服务端转封装 / 转码后的 MP4，支持 Range 与拖动 */
@@ -577,7 +671,11 @@ const onEnded = async () => {
   const nextMediaId = result?.nextMediaId && result.nextMediaId !== '0' ? result.nextMediaId : '';
   if (!nextMediaId) {
     // 播放结束不等于整部作品「已看完」——作品级状态只由手动标记决定
-    ElMessage({message: '本集已看完', type: 'success'});
+    if (isLastEpisode.value && !hasMarkedFinished.value && !finishPromptDismissed.value) {
+      nearEndPromptVisible.value = true;
+    } else {
+      ElMessage({message: '本集已看完', type: 'success'});
+    }
     return;
   }
   countdown.value = 3;
@@ -673,10 +771,12 @@ watch([() => props.visible, () => props.currentMediaId],
           pagehideInstalled = false;
           stageRef.value?.close();
         }
+        resetFinishPrompt();
         return;
       }
       if (!oldVisible) {
         closing = false;
+        resetFinishPrompt();
         // 打开弹窗：续播位置以父组件传入为准（?t= 优先，其次历史进度）
         pendingResumeSec = props.resumeSec;
         if (!pagehideInstalled) {
@@ -688,6 +788,7 @@ watch([() => props.visible, () => props.currentMediaId],
       }
       if (mediaId && mediaId !== oldMediaId) {
         // 弹窗内换集：续播目标集自己的历史进度
+        resetFinishPrompt();
         reporter.reset();
         pendingResumeSec = resumeSecFor(mediaId);
         loadCurrent();
@@ -922,6 +1023,40 @@ onBeforeUnmount(() => {
   border-radius: var(--ea-radius-sm);
   color: #E5E7EB;
   font-size: 13px;
+}
+
+/* 最后一集快播完时的标记提示：浮在控制条上方，按钮可直接操作 */
+.playback-dialog__finish {
+  position: absolute;
+  left: 50%;
+  bottom: 64px;
+  transform: translateX(-50%);
+  z-index: 3;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: var(--ea-space-2) var(--ea-space-3);
+  max-width: calc(100% - 32px);
+  padding: var(--ea-space-2) var(--ea-space-4);
+  background: rgba(12, 12, 16, .88);
+  border: 1px solid rgba(255, 255, 255, .12);
+  border-radius: var(--ea-radius-sm);
+  color: #E5E7EB;
+  font-size: 13px;
+  box-shadow: 0 6px 20px rgba(0, 0, 0, .35);
+}
+
+.playback-dialog__finish-text {
+  min-width: 0;
+}
+
+.playback-dialog__finish-later {
+  color: #9CA3AF;
+}
+
+.playback-dialog__finish-later:hover {
+  color: #E5E7EB;
 }
 
 .playback-dialog__strip {

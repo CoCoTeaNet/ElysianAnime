@@ -18,6 +18,7 @@ const emit = defineEmits<{
   (e: 'pause'): void;
   (e: 'play'): void;
   (e: 'seeked'): void;
+  (e: 'timeupdate', currentTime: number, duration: number): void;
 }>();
 
 const stageRef = ref<HTMLElement>();
@@ -114,7 +115,8 @@ const createPlayer = (url: string) => {
     },
     onPause: () => emit('pause'),
     onPlay: () => emit('play'),
-    onSeeked: () => emit('seeked')
+    onSeeked: () => emit('seeked'),
+    onTimeUpdate: (currentTime: number, duration: number) => emit('timeupdate', currentTime, duration)
   }, url);
   applySubtitles();
 };

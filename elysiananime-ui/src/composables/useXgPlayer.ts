@@ -50,6 +50,7 @@ export function useXgPlayer() {
         onPause?: () => void;
         onPlay?: () => void;
         onSeeked?: () => void;
+        onTimeUpdate?: (currentTime: number, duration: number) => void;
     }, url: string) => {
         destroy();
         const pref = readVolumePref();
@@ -92,6 +93,12 @@ export function useXgPlayer() {
         }
         if (handlers.onSeeked) {
             p.on(Events.SEEKED, () => handlers.onSeeked!());
+        }
+        if (handlers.onTimeUpdate) {
+            p.on(Events.TIME_UPDATE, () => handlers.onTimeUpdate!(
+                Number(p.currentTime) || 0,
+                Number(p.duration) || 0
+            ));
         }
         player = p;
         return p;

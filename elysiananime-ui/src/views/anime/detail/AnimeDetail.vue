@@ -38,11 +38,13 @@
         :current-media-id="currentMediaId"
         :progress-map="progressMap"
         :latest-episode-key="opus?.mediaLatestKey || ''"
+        :read-status="opus?.readStatus ?? 0"
         :resume-sec="dialogResumeSec"
         :can-rescan="canRescan"
         @switch="onDialogSwitch"
         @rescan="onRescan"
         @progress="onProgressResult"
+        @marked-finished="onMarkedFinishedFromPlayer"
     />
   </div>
 </template>
@@ -304,6 +306,13 @@ const onMarkFinished = () => {
     opus.value.readStatus = 1;
     load();
   });
+};
+
+/** 播放页提示里标记已看完：不再整页重载，只同步状态，避免打断正在播放的视频 */
+const onMarkedFinishedFromPlayer = () => {
+  if (opus.value) {
+    opus.value.readStatus = 1;
+  }
 };
 
 const onShare = () => {
