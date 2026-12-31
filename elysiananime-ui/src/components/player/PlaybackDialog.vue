@@ -718,8 +718,12 @@ const onKeydown = (e: KeyboardEvent) => {
       stage?.seek(getState().currentTime + 5);
       break;
     case 'ArrowUp':
+      e.preventDefault();
+      stage?.adjustVolume(0.1);
+      break;
     case 'ArrowDown':
-      // 音量交给 xgplayer 自身控件
+      e.preventDefault();
+      stage?.adjustVolume(-0.1);
       break;
     case 'm':
     case 'M':

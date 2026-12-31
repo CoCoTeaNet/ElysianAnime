@@ -151,7 +151,21 @@ defineExpose({
   mute: () => {
     const player = get();
     if (player) {
-      player.mute = !player.mute;
+      // xgplayer 的静音属性是 muted，不是 mute
+      player.muted = !player.muted;
+    }
+  },
+  /** 音量按步长增减并夹在 0~1，变化会触发 volumechange 由播放器落盘 */
+  adjustVolume: (delta: number) => {
+    const player = get();
+    if (!player) {
+      return;
+    }
+    const next = Math.min(1, Math.max(0, Math.round((player.volume + delta) * 100) / 100));
+    player.volume = next;
+    // 静音状态下调大音量时顺手取消静音，否则调了也听不见
+    if (delta > 0 && next > 0 && player.muted) {
+      player.muted = false;
     }
   },
   getFullscreen: () => get()?.getFullscreen(),
